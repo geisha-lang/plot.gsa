@@ -26,12 +26,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Clang (Linux)
+      - name: Install Clang & Wasm32 toolchain (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/azure*.list
           sudo apt-get update
-          sudo apt-get install -y clang curl ca-certificates
+          sudo apt-get install -y clang lld xz-utils curl ca-certificates
+
+      - name: Install LLVM/Wasm32 toolchain (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew list llvm >/dev/null 2>&1 || brew install llvm
+          brew list lld >/dev/null 2>&1 || brew install lld
+          command -v xz >/dev/null 2>&1 || brew install xz
 
       - name: Resolve Geisha compiler commit
         id: geisha-rev
@@ -49,19 +59,29 @@ jobs:
       - name: Build Geisha toolchain (on cache miss)
         if: steps.cache-geisha.outputs.cache-hit != 'true'
         run: |
+          if [ -d /opt/homebrew/opt/llvm/bin ]; then
+            export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
+          fi
           SRC="$(mktemp -d)"
           git clone --depth 1 https://github.com/geisha-lang/geisha.gsa.git "$SRC"
           make -C "$SRC" runtime wasm-runtime stage1 stage2
           mkdir -p "$HOME/.geisha/bin" "$HOME/.geisha/lib"
           cp "$SRC/build/geisha2" "$HOME/.geisha/bin/geisha"
           cp "$SRC/build/libgeisha_runtime.a" "$HOME/.geisha/lib/libgeisha_runtime.a"
-          cp "$SRC/build/libgeisha_runtime_wasm32.a" "$HOME/.geisha/lib/libgeisha_runtime_wasm32.a"
+          cp "$SRC/build/wasm_rt.o" "$HOME/.geisha/lib/wasm_rt.o"
           rm -rf "$SRC"
 
-      - name: Add Geisha to PATH
-        run: echo "$HOME/.geisha/bin" >> "$GITHUB_PATH"
+      - name: Add Geisha & LLVM to PATH
+        run: |
+          echo "$HOME/.geisha/bin" >> "$GITHUB_PATH"
+          if [ -d /opt/homebrew/opt/llvm/bin ]; then
+            echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d /opt/homebrew/opt/lld/bin ]; then
+            echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+          fi
 
-      - name: Typecheck, docs, C99 warning check & full test suite
+      - name: Typecheck, docs, C99 check, full test suite & Wasm32 SVG smoke build
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
@@ -72,3 +92,14 @@ jobs:
             geisha doc "plot.${mod}" >/dev/null
           done
           geisha test
+          cat > /tmp/plot_wasm_smoke.gsa << 'EOF'
+          use plot.plot.{ggplot, aes, x, y, geomLine, toSvg, xyTable}
+          pub extern "render_demo" def render_demo(): Int = {
+              let p = ggplot(xyTable([0.0, 1.0, 2.0], [1.0, 3.0, 2.0]), aes([x("x"), y("y")])) + geomLine([]);
+              strLen(toSvg(p, 400, 300))
+          }
+          def main(): Void = ()
+          EOF
+          geisha build --target wasm32 /tmp/plot_wasm_smoke.gsa -o /tmp/plot_wasm_smoke.wasm
+          test -s /tmp/plot_wasm_smoke.wasm
+          rm -f /tmp/plot_wasm_smoke.gsa /tmp/plot_wasm_smoke.wasm
