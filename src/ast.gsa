@@ -1,0 +1,837 @@
+// Complete Grammar of Graphics AST & Dual DSL (`plot.ast`).
+// Supports Style A (`ggplot(src, aes([...])) + geom...`, `|` / `/`)
+// and Style B (`plot(src, [aes([...]), geom...])`), plus weighted Patchwork.
+
+use std.option.{Option, Some, None}
+use std.list.{listAppend}
+use plot.table.{PlotTable, PlotSource, toPlotTable}
+use plot.color.{Color, PaletteKind, PalOkabeIto, PalViridis}
+use plot.scene.{LineStyle, LineSolid, LineDashed, PointShape}
+use plot.scale.{ScaleTransform, TransLinear, TickFormat, FmtAuto}
+use plot.theme.{Theme, ThemeOpt, themeMinimal, applyThemeOpts}
+
+// ---- Aesthetics (`Aes`) ----
+
+pub data AesAttr {
+    AesX(String),
+    AesY(String),
+    AesYMin(String),
+    AesYMax(String),
+    AesXMin(String),
+    AesXMax(String),
+    AesXEnd(String),
+    AesYEnd(String),
+    AesOpen(String),
+    AesHigh(String),
+    AesLow(String),
+    AesClose(String),
+    AesColor(String),
+    AesFill(String),
+    AesSize(String),
+    AesShape(String),
+    AesLinetype(String),
+    AesAlpha(String),
+    AesGroup(String),
+    AesLabel(String),
+}
+
+pub data Aes {
+    MkAes {
+        x: Option String,
+        y: Option String,
+        ymin: Option String,
+        ymax: Option String,
+        xmin: Option String,
+        xmax: Option String,
+        xend: Option String,
+        yend: Option String,
+        openCol: Option String,
+        highCol: Option String,
+        lowCol: Option String,
+        closeCol: Option String,
+        color: Option String,
+        fill: Option String,
+        size: Option String,
+        shape: Option String,
+        linetype: Option String,
+        alphaCol: Option String,
+        group: Option String,
+        label: Option String,
+    },
+}
+
+pub def emptyAes(): Aes = MkAes {
+    x: None, y: None, ymin: None, ymax: None,
+    xmin: None, xmax: None, xend: None, yend: None,
+    openCol: None, highCol: None, lowCol: None, closeCol: None,
+    color: None, fill: None, size: None, shape: None,
+    linetype: None, alphaCol: None, group: None, label: None,
+}
+
+def applyAesAttr(a: Aes, attr: AesAttr): Aes = match attr {
+    AesX(c) -> MkAes { x: Some(c), y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesY(c) -> MkAes { x: a.x, y: Some(c), ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesYMin(c) -> MkAes { x: a.x, y: a.y, ymin: Some(c), ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesYMax(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: Some(c), xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesXMin(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: Some(c), xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesXMax(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: Some(c), xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesXEnd(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: Some(c), yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesYEnd(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: Some(c), openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesOpen(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: Some(c), highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesHigh(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: Some(c), lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesLow(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: Some(c), closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesClose(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: Some(c), color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesColor(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: Some(c), fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesFill(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: Some(c), size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesSize(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: Some(c), shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesShape(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: Some(c), linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesLinetype(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: Some(c), alphaCol: a.alphaCol, group: a.group, label: a.label },
+    AesAlpha(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: Some(c), group: a.group, label: a.label },
+    AesGroup(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: Some(c), label: a.label },
+    AesLabel(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: Some(c) },
+}
+
+def applyAesAttrs(a: Aes, attrs: List AesAttr): Aes = match attrs {
+    Nil -> a,
+    Cons(h, t) -> applyAesAttrs(applyAesAttr(a, h), t),
+}
+
+pub def buildAes(attrs: List AesAttr): Aes = applyAesAttrs(emptyAes(), attrs)
+
+def orOpt(a: Option String, b: Option String): Option String = match a {
+    Some(_) -> a,
+    None -> b,
+}
+
+pub def mergeAes(overrideAes: Aes, baseAes: Aes): Aes = MkAes {
+    x: orOpt(overrideAes.x, baseAes.x),
+    y: orOpt(overrideAes.y, baseAes.y),
+    ymin: orOpt(overrideAes.ymin, baseAes.ymin),
+    ymax: orOpt(overrideAes.ymax, baseAes.ymax),
+    xmin: orOpt(overrideAes.xmin, baseAes.xmin),
+    xmax: orOpt(overrideAes.xmax, baseAes.xmax),
+    xend: orOpt(overrideAes.xend, baseAes.xend),
+    yend: orOpt(overrideAes.yend, baseAes.yend),
+    openCol: orOpt(overrideAes.openCol, baseAes.openCol),
+    highCol: orOpt(overrideAes.highCol, baseAes.highCol),
+    lowCol: orOpt(overrideAes.lowCol, baseAes.lowCol),
+    closeCol: orOpt(overrideAes.closeCol, baseAes.closeCol),
+    color: orOpt(overrideAes.color, baseAes.color),
+    fill: orOpt(overrideAes.fill, baseAes.fill),
+    size: orOpt(overrideAes.size, baseAes.size),
+    shape: orOpt(overrideAes.shape, baseAes.shape),
+    linetype: orOpt(overrideAes.linetype, baseAes.linetype),
+    alphaCol: orOpt(overrideAes.alphaCol, baseAes.alphaCol),
+    group: orOpt(overrideAes.group, baseAes.group),
+    label: orOpt(overrideAes.label, baseAes.label),
+}
+
+// ---- Positions, Smooth Methods & Layer Styles ----
+
+pub data PositionKind {
+    PosIdentity,
+    PosStack,
+    PosDodge,
+    PosFill,
+    PosJitter(Float, Float),
+}
+
+pub data SmoothMethod {
+    SmoothOls,
+    SmoothLoess(Float),
+    SmoothRolling(Int),
+}
+
+pub data Annotation {
+    AnnotText { x: Float, y: Float, text: String },
+    AnnotRect { xmin: Float, xmax: Float, ymin: Float, ymax: Float },
+    AnnotSegment { x: Float, y: Float, xend: Float, yend: Float, arrow: Bool },
+}
+
+pub data GeomOpt {
+    OptColor(Color),
+    OptFill(Color),
+    OptAlpha(Float),
+    OptSize(Float),
+    OptLineWidth(Float),
+    OptLineStyle(LineStyle),
+    OptShape(PointShape),
+    OptBins(Int),
+    OptHistDensity(Bool),
+    OptBarWidth(Float),
+    OptPosition(PositionKind),
+    OptSmoothMethod(SmoothMethod),
+    OptSe(Bool),
+    OptBwAdjust(Float),
+    OptNudge(Float, Float),
+    OptArrowHead(Float),
+    OptUpDownColors(Color, Color),
+    OptSecY(Bool),
+    OptAes(List AesAttr),
+    OptData(PlotTable),
+}
+
+pub data LayerStyle {
+    MkLayerStyle {
+        color: Option Color,
+        fill: Option Color,
+        alpha: Float,
+        size: Float,
+        lineWidth: Float,
+        lineStyle: LineStyle,
+        shape: Option PointShape,
+        bins: Int,
+        histDensity: Bool,
+        barWidth: Float,
+        position: PositionKind,
+        smoothMethod: SmoothMethod,
+        se: Bool,
+        bwAdjust: Float,
+        nudgeX: Float,
+        nudgeY: Float,
+        arrowHead: Float,
+        upColor: Option Color,
+        downColor: Option Color,
+        useSecY: Bool,
+        aes: Aes,
+        frame: Option PlotTable,
+    },
+}
+
+pub def defaultLayerStyle(): LayerStyle = MkLayerStyle {
+    color: None,
+    fill: None,
+    alpha: 0.9,
+    size: 3.5,
+    lineWidth: 2.0,
+    lineStyle: LineSolid,
+    shape: None,
+    bins: 20,
+    histDensity: false,
+    barWidth: 0.72,
+    position: PosDodge,
+    smoothMethod: SmoothOls,
+    se: false,
+    bwAdjust: 1.0,
+    nudgeX: 0.0,
+    nudgeY: 0.0,
+    arrowHead: 9.0,
+    upColor: None,
+    downColor: None,
+    useSecY: false,
+    aes: emptyAes(),
+    frame: None,
+}
+
+def applyGeomOpt(s: LayerStyle, opt: GeomOpt): LayerStyle = match opt {
+    OptColor(c) -> MkLayerStyle { color: Some(c), fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptFill(c) -> MkLayerStyle { color: s.color, fill: Some(c), alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptAlpha(a) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: a, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptSize(sz) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: sz, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptLineWidth(lw) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: lw, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptLineStyle(ls) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: ls, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptShape(sh) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: Some(sh), bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptBins(b) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: b, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptHistDensity(d) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: d, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptBarWidth(bw) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: bw, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptPosition(p) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: p, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptSmoothMethod(m) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: m, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptSe(flag) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: flag, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptBwAdjust(bw) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: bw, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptNudge(nx, ny) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: nx, nudgeY: ny, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptArrowHead(ah) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: ah, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptUpDownColors(up, dn) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: Some(up), downColor: Some(dn), useSecY: s.useSecY, aes: s.aes, frame: s.frame },
+    OptSecY(flag) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: flag, aes: s.aes, frame: s.frame },
+    OptAes(attrs) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: applyAesAttrs(s.aes, attrs), frame: s.frame },
+    OptData(tbl) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: Some(tbl) },
+}
+
+def applyGeomOpts(s: LayerStyle, opts: List GeomOpt): LayerStyle = match opts {
+    Nil -> s,
+    Cons(h, t) -> applyGeomOpts(applyGeomOpt(s, h), t),
+}
+
+pub def buildLayerStyle(opts: List GeomOpt): LayerStyle =
+    applyGeomOpts(defaultLayerStyle(), opts)
+
+pub def buildLayerStyleWithDefaultPos(pos: PositionKind, opts: List GeomOpt): LayerStyle =
+    applyGeomOpts(applyGeomOpt(defaultLayerStyle(), OptPosition(pos)), opts)
+
+pub data GeomKind {
+    GeomPoint,
+    GeomLine,
+    GeomPath,
+    GeomStep,
+    GeomArea,
+    GeomRibbon,
+    GeomCol,
+    GeomBar,
+    GeomHist,
+    GeomBoxplot,
+    GeomViolin,
+    GeomDensity,
+    GeomEcdf,
+    GeomRug,
+    GeomQq,
+    GeomTile,
+    GeomRect,
+    GeomErrorbar,
+    GeomLinerange,
+    GeomPointrange,
+    GeomSegment,
+    GeomArrow,
+    GeomHline(Float),
+    GeomVline(Float),
+    GeomAbline(Float, Float),
+    GeomText,
+    GeomLabel,
+    GeomSmooth,
+    GeomCandlestick,
+    GeomOhlc,
+    GeomAnnotate(Annotation),
+}
+
+pub data Layer {
+    MkLayer {
+        kind: GeomKind,
+        style: LayerStyle,
+    },
+}
+
+// ---- Scales, Secondary Axis, Coords, Facets, Labels ----
+
+pub data ColorScaleSpec {
+    MkColorScale {
+        palette: PaletteKind,
+        limits: Option (Float, Float),
+        midpoint: Option Float,
+        title: Option String,
+    },
+}
+
+pub def defaultColorScale(): ColorScaleSpec = MkColorScale {
+    palette: PalOkabeIto, limits: None, midpoint: None, title: None,
+}
+
+pub def defaultFillScale(): ColorScaleSpec = MkColorScale {
+    palette: PalOkabeIto, limits: None, midpoint: None, title: None,
+}
+
+pub data SecAxisSpec {
+    SecAxisNone,
+    SecAxisLinear {
+        scale: Float,
+        offset: Float,
+        label: String,
+        fmt: TickFormat,
+        color: Option Color,
+    },
+    SecAxisAuto {
+        label: String,
+        fmt: TickFormat,
+        color: Option Color,
+    },
+}
+
+pub data CoordSpec {
+    CoordCartesian {
+        flip: Bool,
+        xLim: Option (Float, Float),
+        yLim: Option (Float, Float),
+        fixedRatio: Option Float,
+    },
+    CoordPolar {
+        thetaY: Bool,
+        innerRadius: Float,
+        startAngle: Float,
+    },
+}
+
+pub def defaultCoord(): CoordSpec = CoordCartesian {
+    flip: false, xLim: None, yLim: None, fixedRatio: None,
+}
+
+pub data FacetScale {
+    FacetFixed,
+    FacetFreeX,
+    FacetFreeY,
+    FacetFree,
+}
+
+pub data FacetSpec {
+    FacetNone,
+    FacetWrap {
+        col: String,
+        ncol: Int,
+        scales: FacetScale,
+    },
+    FacetGrid {
+        rowCol: String,
+        colCol: String,
+        scales: FacetScale,
+    },
+}
+
+/// Three-state axis/title label so empty string `""` explicitly hides the label instead of falling back to column name.
+pub data LabelVal {
+    LblAuto,
+    LblSet(String),
+    LblHidden,
+}
+
+pub data Labels {
+    MkLabels {
+        title: Option String,
+        subtitle: Option String,
+        caption: Option String,
+        xLabel: LabelVal,
+        yLabel: LabelVal,
+        legendTitle: Option String,
+    },
+}
+
+pub def emptyLabels(): Labels = MkLabels {
+    title: None, subtitle: None, caption: None,
+    xLabel: LblAuto, yLabel: LblAuto, legendTitle: None,
+}
+
+def mergeLabelVal(newVal: LabelVal, oldVal: LabelVal): LabelVal = match newVal {
+    LblAuto -> oldVal,
+    _ -> newVal,
+}
+
+// ---- Unified `PlotPart` ----
+
+pub data PlotPart {
+    PartAes(Aes),
+    PartLayer(Layer),
+    PartScaleX(ScaleTransform),
+    PartScaleY(ScaleTransform),
+    PartXFormat(TickFormat),
+    PartYFormat(TickFormat),
+    PartXBreaks(List Float),
+    PartYBreaks(List Float),
+    PartXLim(Float, Float),
+    PartYLim(Float, Float),
+    PartCoord(CoordSpec),
+    PartCoordFlip,
+    PartCoordFixed(Float),
+    PartCoordCartesian(Option (Float, Float), Option (Float, Float)),
+    PartFacet(FacetSpec),
+    PartColorScale(ColorScaleSpec),
+    PartFillScale(ColorScaleSpec),
+    PartPaletteBoth(PaletteKind),
+    PartSizeRange(Float, Float),
+    PartSecYAxis(SecAxisSpec),
+    PartLabs(Labels),
+    PartTheme(Theme),
+    PartThemeOpts(List ThemeOpt),
+    PartShowLegend(Bool),
+    PartPatchAnnotation(Option String, Option String, Option String),
+    PartCollectGuides(Bool),
+}
+
+// ---- PlotSpec & Patchwork Composite `Plot` ----
+
+pub data PlotSpec {
+    MkPlotSpec {
+        frame: PlotTable,
+        aes: Aes,
+        layers: List Layer,
+        xTrans: ScaleTransform,
+        yTrans: ScaleTransform,
+        xFormat: Option TickFormat,
+        yFormat: Option TickFormat,
+        xBreaks: Option (List Float),
+        yBreaks: Option (List Float),
+        xLim: Option (Float, Float),
+        yLim: Option (Float, Float),
+        coord: CoordSpec,
+        facet: FacetSpec,
+        colorScale: ColorScaleSpec,
+        fillScale: ColorScaleSpec,
+        fillScaleExplicit: Bool,
+        sizeRange: (Float, Float),
+        secY: SecAxisSpec,
+        labels: Labels,
+        theme: Theme,
+        themeOverrides: List ThemeOpt,
+        showLegend: Bool,
+    },
+}
+
+pub data Plot {
+    SinglePlot(PlotSpec),
+    HStack {
+        plots: List Plot,
+        weights: Option (List Float),
+        collectGuides: Bool,
+        title: Option String,
+        subtitle: Option String,
+        caption: Option String,
+    },
+    VStack {
+        plots: List Plot,
+        weights: Option (List Float),
+        collectGuides: Bool,
+        title: Option String,
+        subtitle: Option String,
+        caption: Option String,
+    },
+}
+
+pub def makePlotSpec(tbl: PlotTable, a: Aes): PlotSpec = MkPlotSpec {
+    frame: tbl,
+    aes: a,
+    layers: Nil,
+    xTrans: TransLinear,
+    yTrans: TransLinear,
+    xFormat: None,
+    yFormat: None,
+    xBreaks: None,
+    yBreaks: None,
+    xLim: None,
+    yLim: None,
+    coord: defaultCoord(),
+    facet: FacetNone,
+    colorScale: defaultColorScale(),
+    fillScale: defaultFillScale(),
+    fillScaleExplicit: false,
+    sizeRange: (2.2, 10.5),
+    secY: SecAxisNone,
+    labels: emptyLabels(),
+    theme: themeMinimal(),
+    themeOverrides: Nil,
+    showLegend: true,
+}
+
+def applyCoordFlip(c: CoordSpec): CoordSpec = match c {
+    CoordCartesian { flip: _, xLim, yLim, fixedRatio } ->
+        CoordCartesian { flip: true, xLim: xLim, yLim: yLim, fixedRatio: fixedRatio },
+    other -> other,
+}
+
+def applyCoordFixed(c: CoordSpec, ratio: Float): CoordSpec = match c {
+    CoordCartesian { flip, xLim, yLim, fixedRatio: _ } ->
+        CoordCartesian { flip: flip, xLim: xLim, yLim: yLim, fixedRatio: Some(ratio) },
+    other -> other,
+}
+
+def applyCoordCart(c: CoordSpec, xl: Option (Float, Float), yl: Option (Float, Float)): CoordSpec = match c {
+    CoordCartesian { flip, xLim, yLim, fixedRatio } -> CoordCartesian {
+        flip: flip,
+        xLim: match xl { Some(_) -> xl, None -> xLim },
+        yLim: match yl { Some(_) -> yl, None -> yLim },
+        fixedRatio: fixedRatio,
+    },
+    _ -> CoordCartesian { flip: false, xLim: xl, yLim: yl, fixedRatio: None },
+}
+
+def applyPartToSpec(s: PlotSpec, part: PlotPart): PlotSpec = match part {
+    PartAes(a) -> MkPlotSpec {
+        frame: s.frame, aes: mergeAes(a, s.aes), layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartLayer(l) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: listAppend(s.layers, [l]),
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartScaleX(tr) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: tr, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartScaleY(tr) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: tr, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartXFormat(f) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: Some(f), yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartYFormat(f) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: Some(f),
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartXBreaks(bs) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: Some(bs), yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartYBreaks(bs) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: Some(bs), xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartXLim(lo, hi) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: Some((lo, hi)), yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartYLim(lo, hi) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: Some((lo, hi)),
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartCoord(c) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: c, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartCoordFlip -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: applyCoordFlip(s.coord), facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartCoordFixed(r) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: applyCoordFixed(s.coord, r), facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartCoordCartesian(xl, yl) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: applyCoordCart(s.coord, xl, yl), facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartFacet(f) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: f, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartColorScale(cs) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet,
+        colorScale: cs,
+        fillScale: if (s.fillScaleExplicit) s.fillScale else cs,
+        fillScaleExplicit: s.fillScaleExplicit,
+        sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartFillScale(fs) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet,
+        colorScale: s.colorScale, fillScale: fs, fillScaleExplicit: true,
+        sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartPaletteBoth(pal) -> {
+        let cs = MkColorScale { palette: pal, limits: s.colorScale.limits, midpoint: s.colorScale.midpoint, title: s.colorScale.title };
+        let fs = MkColorScale { palette: pal, limits: s.fillScale.limits, midpoint: s.fillScale.midpoint, title: s.fillScale.title };
+        MkPlotSpec {
+            frame: s.frame, aes: s.aes, layers: s.layers,
+            xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+            xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+            coord: s.coord, facet: s.facet, colorScale: cs, fillScale: fs,
+            fillScaleExplicit: true, sizeRange: s.sizeRange, secY: s.secY,
+            labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+        }
+    },
+    PartSizeRange(rMin, rMax) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: (rMin, rMax), secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartSecYAxis(sec) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: sec,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartLabs(lb) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: MkLabels {
+            title: orOpt(lb.title, s.labels.title),
+            subtitle: orOpt(lb.subtitle, s.labels.subtitle),
+            caption: orOpt(lb.caption, s.labels.caption),
+            xLabel: mergeLabelVal(lb.xLabel, s.labels.xLabel),
+            yLabel: mergeLabelVal(lb.yLabel, s.labels.yLabel),
+            legendTitle: orOpt(lb.legendTitle, s.labels.legendTitle),
+        },
+        theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartTheme(th) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: applyThemeOpts(th, s.themeOverrides), themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartThemeOpts(opts) -> {
+        let nextOv = listAppend(s.themeOverrides, opts);
+        MkPlotSpec {
+            frame: s.frame, aes: s.aes, layers: s.layers,
+            xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+            xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+            coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+            fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+            labels: s.labels, theme: applyThemeOpts(s.theme, opts), themeOverrides: nextOv, showLegend: s.showLegend,
+        }
+    },
+    PartShowLegend(flag) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: s.labels, theme: s.theme, themeOverrides: s.themeOverrides, showLegend: flag,
+    },
+    PartPatchAnnotation(t, st, cap) -> MkPlotSpec {
+        frame: s.frame, aes: s.aes, layers: s.layers,
+        xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
+        xBreaks: s.xBreaks, yBreaks: s.yBreaks, xLim: s.xLim, yLim: s.yLim,
+        coord: s.coord, facet: s.facet, colorScale: s.colorScale, fillScale: s.fillScale,
+        fillScaleExplicit: s.fillScaleExplicit, sizeRange: s.sizeRange, secY: s.secY,
+        labels: MkLabels {
+            title: orOpt(t, s.labels.title),
+            subtitle: orOpt(st, s.labels.subtitle),
+            caption: orOpt(cap, s.labels.caption),
+            xLabel: s.labels.xLabel,
+            yLabel: s.labels.yLabel,
+            legendTitle: s.labels.legendTitle,
+        },
+        theme: s.theme, themeOverrides: s.themeOverrides, showLegend: s.showLegend,
+    },
+    PartCollectGuides(_) -> s,
+}
+
+def applyPartList(plots: List Plot, part: PlotPart): List Plot = match plots {
+    Nil -> Nil,
+    Cons(p, rest) -> Cons(addPlotPart(p, part), applyPartList(rest, part)),
+}
+
+pub def addPlotPart(p: Plot, part: PlotPart): Plot = match part {
+    PartPatchAnnotation(t, st, cap) -> match p {
+        SinglePlot(spec) -> SinglePlot(applyPartToSpec(spec, part)),
+        HStack { plots, weights, collectGuides, title, subtitle, caption } -> HStack {
+            plots: plots, weights: weights, collectGuides: collectGuides,
+            title: orOpt(t, title), subtitle: orOpt(st, subtitle), caption: orOpt(cap, caption),
+        },
+        VStack { plots, weights, collectGuides, title, subtitle, caption } -> VStack {
+            plots: plots, weights: weights, collectGuides: collectGuides,
+            title: orOpt(t, title), subtitle: orOpt(st, subtitle), caption: orOpt(cap, caption),
+        },
+    },
+    PartCollectGuides(flag) -> match p {
+        SinglePlot(spec) -> SinglePlot(spec),
+        HStack { plots, weights, collectGuides: _, title, subtitle, caption } -> HStack {
+            plots: plots, weights: weights, collectGuides: flag,
+            title: title, subtitle: subtitle, caption: caption,
+        },
+        VStack { plots, weights, collectGuides: _, title, subtitle, caption } -> VStack {
+            plots: plots, weights: weights, collectGuides: flag,
+            title: title, subtitle: subtitle, caption: caption,
+        },
+    },
+    _ -> match p {
+        SinglePlot(spec) -> SinglePlot(applyPartToSpec(spec, part)),
+        HStack { plots, weights, collectGuides, title, subtitle, caption } -> HStack {
+            plots: applyPartList(plots, part), weights: weights, collectGuides: collectGuides,
+            title: title, subtitle: subtitle, caption: caption,
+        },
+        VStack { plots, weights, collectGuides, title, subtitle, caption } -> VStack {
+            plots: applyPartList(plots, part), weights: weights, collectGuides: collectGuides,
+            title: title, subtitle: subtitle, caption: caption,
+        },
+    },
+}
+
+pub def applyPlotParts(p: Plot, parts: List PlotPart): Plot = match parts {
+    Nil -> p,
+    Cons(h, t) -> applyPlotParts(addPlotPart(p, h), t),
+}
+
+// ---- Native R ggplot2 (`+`) and patchwork (`|`, `/`) Operators ----
+
+pub instance Add Plot PlotPart Plot {
+    def (+)(p, part) = addPlotPart(p, part)
+}
+
+pub instance BitOr Plot {
+    def (|)(a, b) = match a {
+        HStack { plots, weights: None, collectGuides, title: None, subtitle: None, caption: None } -> HStack {
+            plots: listAppend(plots, [b]), weights: None, collectGuides: collectGuides,
+            title: None, subtitle: None, caption: None,
+        },
+        _ -> HStack {
+            plots: [a, b], weights: None, collectGuides: false,
+            title: None, subtitle: None, caption: None,
+        },
+    }
+}
+
+pub instance Div Plot Plot Plot {
+    def (/)(a, b) = match a {
+        VStack { plots, weights: None, collectGuides, title: None, subtitle: None, caption: None } -> VStack {
+            plots: listAppend(plots, [b]), weights: None, collectGuides: collectGuides,
+            title: None, subtitle: None, caption: None,
+        },
+        _ -> VStack {
+            plots: [a, b], weights: None, collectGuides: false,
+            title: None, subtitle: None, caption: None,
+        },
+    }
+}

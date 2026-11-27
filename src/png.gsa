@@ -1,0 +1,123 @@
+// Native PNG Backend (`plot.png`):
+// - macOS: CoreGraphics + CoreText + ImageIO 2x Retina PNG (`native/plot_png_macos.m`)
+// - Linux: Zero-dependency pure-C99 AA software rasterizer + PNG writer (`native/plot_png_software.c`)
+// Renders the exact same `PlotScene` IR as `plot.svg` using iterative point feeding.
+
+use std.result.{Result, Ok, Err}
+use std.vec.{Vec, vecLen, vecGetOr}
+use plot.color.Color
+use plot.scene.{
+    PlotScene, DrawCmd, Point2, Pt, lineStyleCode,
+    TextAnchor, AnchorStart, AnchorMiddle, AnchorEnd,
+    CmdRect, CmdCircle, CmdLine, CmdPolyline, CmdPolygon, CmdText, CmdClipPush, CmdClipPop
+}
+
+extern "gs_plot_png_begin" def c_png_begin(w: Int, h: Int, scale: Float): Int64
+extern "gs_plot_png_rect" def c_png_rect(
+    ctx: Int64, x: Float, y: Float, w: Float, h: Float, rx: Float,
+    fr: Int, fg: Int, fb: Int, fa: Float,
+    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
+): Void
+extern "gs_plot_png_circle" def c_png_circle(
+    ctx: Int64, cx: Float, cy: Float, r: Float,
+    fr: Int, fg: Int, fb: Int, fa: Float,
+    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
+): Void
+extern "gs_plot_png_line" def c_png_line(
+    ctx: Int64, x1: Float, y1: Float, x2: Float, y2: Float,
+    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float, lineStyle: Int
+): Void
+extern "gs_plot_png_path_begin" def c_png_path_begin(ctx: Int64): Void
+extern "gs_plot_png_path_move" def c_png_path_move(ctx: Int64, x: Float, y: Float): Void
+extern "gs_plot_png_path_line" def c_png_path_line(ctx: Int64, x: Float, y: Float): Void
+extern "gs_plot_png_path_stroke" def c_png_path_stroke(
+    ctx: Int64, sr: Int, sg: Int, sb: Int, sa: Float, sw: Float, lineStyle: Int
+): Void
+extern "gs_plot_png_path_fill_stroke" def c_png_path_fill_stroke(
+    ctx: Int64,
+    fr: Int, fg: Int, fb: Int, fa: Float,
+    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
+): Void
+extern "gs_plot_png_text" def c_png_text(
+    ctx: Int64, x: Float, y: Float, text: String,
+    size: Float, bold: Int,
+    r: Int, g: Int, b: Int, a: Float,
+    anchor: Int, rotateDeg: Float
+): Void
+extern "gs_plot_png_clip_push" def c_png_clip_push(ctx: Int64, x: Float, y: Float, w: Float, h: Float): Void
+extern "gs_plot_png_clip_pop" def c_png_clip_pop(ctx: Int64): Void
+extern "gs_plot_png_save" def c_png_save(ctx: Int64, path: String): Int
+extern "gs_plot_png_free" def c_png_free(ctx: Int64): Void
+
+def feedPathVec(ctx: Int64, pts: Vec Point2): Void = {
+    let n = vecLen(pts);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let k = cellGet(i);
+        let Pt(x, y) = vecGetOr(pts, k, Pt(0.0, 0.0));
+        if (k == 0) c_png_path_move(ctx, x, y) else c_png_path_line(ctx, x, y);
+        cellSet(i, k + 1)
+    }
+}
+
+def anchorCode(a: TextAnchor): Int = match a {
+    AnchorStart -> 0,
+    AnchorMiddle -> 1,
+    AnchorEnd -> 2,
+}
+
+pub def sceneSavePngScale(scene: PlotScene, path: String, scale: Float): Result Void String = {
+    let w = floatToInt(scene.width + 0.5);
+    let h = floatToInt(scene.height + 0.5);
+    let ctx = c_png_begin(w, h, scale);
+    if (ctx == intToI64(0)) {
+        Err("PNG backend failed to allocate bitmap context")
+    } else {
+        let n = vecLen(scene.cmds);
+        let i = cellNew(0);
+        while (cellGet(i) < n) {
+            let cmd = vecGetOr(scene.cmds, cellGet(i), CmdClipPop);
+            match cmd {
+                CmdRect { x, y, w, h, rx, fill, stroke, strokeWidth } ->
+                    c_png_rect(ctx, x, y, w, h, rx,
+                        fill.r, fill.g, fill.b, fill.a,
+                        stroke.r, stroke.g, stroke.b, stroke.a, strokeWidth),
+                CmdCircle { cx, cy, r, fill, stroke, strokeWidth } ->
+                    c_png_circle(ctx, cx, cy, r,
+                        fill.r, fill.g, fill.b, fill.a,
+                        stroke.r, stroke.g, stroke.b, stroke.a, strokeWidth),
+                CmdLine { x1, y1, x2, y2, stroke, strokeWidth, lineStyle } ->
+                    c_png_line(ctx, x1, y1, x2, y2,
+                        stroke.r, stroke.g, stroke.b, stroke.a, strokeWidth,
+                        lineStyleCode(lineStyle)),
+                CmdPolyline { pts, stroke, strokeWidth, lineStyle } -> {
+                    c_png_path_begin(ctx);
+                    feedPathVec(ctx, pts);
+                    c_png_path_stroke(ctx, stroke.r, stroke.g, stroke.b, stroke.a, strokeWidth,
+                        lineStyleCode(lineStyle))
+                },
+                CmdPolygon { pts, fill, stroke, strokeWidth } -> {
+                    c_png_path_begin(ctx);
+                    feedPathVec(ctx, pts);
+                    c_png_path_fill_stroke(ctx,
+                        fill.r, fill.g, fill.b, fill.a,
+                        stroke.r, stroke.g, stroke.b, stroke.a, strokeWidth)
+                },
+                CmdText { x, y, text, size, bold, color, anchor, rotateDeg } ->
+                    c_png_text(ctx, x, y, text, size, if (bold) 1 else 0,
+                        color.r, color.g, color.b, color.a, anchorCode(anchor), rotateDeg),
+                CmdClipPush { x, y, w, h } ->
+                    c_png_clip_push(ctx, x, y, w, h),
+                CmdClipPop ->
+                    c_png_clip_pop(ctx),
+            };
+            cellSet(i, cellGet(i) + 1)
+        };
+        let rc = c_png_save(ctx, path);
+        c_png_free(ctx);
+        if (rc == 0) Ok(()) else Err("failed to write PNG to: " + path)
+    }
+}
+
+pub def sceneSavePng(scene: PlotScene, path: String): Result Void String =
+    sceneSavePngScale(scene, path, 2.0)

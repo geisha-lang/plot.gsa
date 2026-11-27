@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: Test (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-24.04
+          - label: darwin-arm64
+            os: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/azure*.list
+          sudo apt-get update
+          sudo apt-get install -y clang curl ca-certificates
+
+      - name: Resolve Geisha compiler commit
+        id: geisha-rev
+        run: |
+          SHA="$(git ls-remote https://github.com/geisha-lang/geisha.gsa.git refs/heads/main | awk '{print $1}')"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Geisha toolchain
+        id: cache-geisha
+        uses: actions/cache@v4
+        with:
+          path: ~/.geisha
+          key: geisha-plot-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.geisha-rev.outputs.sha }}
+
+      - name: Build Geisha toolchain (on cache miss)
+        if: steps.cache-geisha.outputs.cache-hit != 'true'
+        run: |
+          SRC="$(mktemp -d)"
+          git clone --depth 1 https://github.com/geisha-lang/geisha.gsa.git "$SRC"
+          make -C "$SRC" runtime wasm-runtime stage1 stage2
+          mkdir -p "$HOME/.geisha/bin" "$HOME/.geisha/lib"
+          cp "$SRC/build/geisha2" "$HOME/.geisha/bin/geisha"
+          cp "$SRC/build/libgeisha_runtime.a" "$HOME/.geisha/lib/libgeisha_runtime.a"
+          cp "$SRC/build/libgeisha_runtime_wasm32.a" "$HOME/.geisha/lib/libgeisha_runtime_wasm32.a"
+          rm -rf "$SRC"
+
+      - name: Add Geisha to PATH
+        run: echo "$HOME/.geisha/bin" >> "$GITHUB_PATH"
+
+      - name: Typecheck, docs, C99 warning check & full test suite
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          clang -std=c99 -O2 -Wall -Wextra -Werror -c native/plot_png_software.c -o /tmp/plot_png_sw.o
+          rm -f /tmp/plot_png_sw.o
+          geisha check
+          for mod in table color scene scale stat theme ast render_scale render_geom render svg png plot; do
+            geisha doc "plot.${mod}" >/dev/null
+          done
+          geisha test

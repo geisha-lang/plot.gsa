@@ -1,0 +1,538 @@
+// Comprehensive Unit Test & Visual Showcase Suite for `plot.gsa` (`tests/spec.gsa`).
+// Verifies P0/P1/P2 features, edge cases, regression fixes, SVG invariants, and PNG export.
+
+use std.option.{Option, Some, None}
+use std.result.{Result, Ok, Err}
+use std.math.{sin, cos, abs, pi, exp}
+use std.str.{strStartsWith, strIndexOfByte, intToStr}
+use std.vec.{vecLen, vecGetOr}
+use sys.fs.{mkdirAll, fileExists}
+use sys.io.eprintLn
+use sys.proc.exit
+
+use plot.table.{
+    PlotTable, tableFromCols, emptyTable,
+    colFloat, colFloatList, colStr, colStrList, colTime, colTimeList, colIntList,
+    xyTable, catValTable,
+    epochFromYmd, epochFromYmdHms, ymdHmsFromEpoch,
+    nanVal, isNan, isInf, isFinite
+}
+use plot.color.{hex}
+use plot.scale.{
+    TransLinear, TransLog10, TransSymlog, TransSqrt, TransReverse,
+    FmtPercent, FmtCurrency, FmtCompact, FmtSci,
+    applyTransform, invertTransform, niceTicks, niceTimeTicks,
+    fmtTick, formatTickValue, estimateTextWidth
+}
+use plot.stat.{
+    sortFloats, computeHistogramBounds, computeBoxplot,
+    computeOls, computeOlsCurve, computeLoessCurve, computeRollingCurve,
+    computeKde, computeEcdf, normInvCdf, computeQq,
+    MkHistBin, MkDensityPt, MkSmoothPt, MkEcdfPt
+}
+use plot.plot.{
+    ggplot, ggplotData, plot, hstack, vstack, hstackWidths, vstackHeights,
+    collectGuides, plotAnnotation,
+    aes, aesXY, x, y, ymin, ymax, xmin, xmax, xend, yend,
+    openPx, highPx, lowPx, closePx,
+    color, fill, size, shape, linetype, alphaCol, group, label,
+    colorHex, fillHex, alpha, pointSize, textSize, lineWidth,
+    solid, dashed, dotted, dotDash, bins, histDensity, barWidth,
+    positionDodge, positionIdentity, positionStack, positionFill, positionJitter,
+    smoothOls, smoothLoess, smoothRolling, se, bwAdjust, nudge, arrowHead,
+    upDownColors, onSecY, layerAes, layerData,
+    geomPoint, geomLine, geomPath, geomStep, geomArea, geomRibbon,
+    geomCol, geomBar, geomHist, geomBoxplot, geomViolin, geomDensity,
+    geomEcdf, geomRug, geomQq, geomTile, geomRect,
+    geomErrorbar, geomLinerange, geomPointrange, geomSegment, geomArrow,
+    geomHline, geomVline, geomAbline, geomText, geomLabel, geomSmooth,
+    geomCandlestick, geomOhlc,
+    annotateText, annotateRect, annotateSegment, annotateArrow,
+    scaleXLog10, scaleYLog10, scaleXSymlog, scaleYSymlog, scaleYSqrt, scaleYReverse,
+    scaleYPercent, scaleYCurrency, scaleYCompact, scaleYUnit,
+    scaleXBreaks, scaleYBreaks, xlim, ylim, scaleSizeRange,
+    secYAxisLinear, secYAxisAuto, secYAxisAutoColored,
+    coordFlip, coordFixed, coordCartesian, coordPolar, coordPie, coordDonut,
+    facetWrap, facetWrapFreeX, facetWrapFreeY, facetWrapFree, facetGrid,
+    scaleColorOkabeIto, scaleColorTableau10, scaleColorManual, scaleColorViridis,
+    scaleFillTableau10, scaleFillSet2,
+    scaleFillDiverging, scaleFillDivergingMid, scaleFillViridis, scaleFillPlasma,
+    scaleFillRdYlGn, scaleFillManual, scaleFillGradient2,
+    labs, title, subtitle, caption, xlab, ylab, legendTitle,
+    noLegend, legendBottom, legendTop, axisTextXAngle,
+    themeMinimal, themeGray, themeBw, themeDark, themeClassic, themeVoid,
+    toSvg, saveSvg, savePng
+}
+
+def assertTrue(msg: String, ok: Bool): Result Void String =
+    if (ok) Ok(()) else Err("ASSERT FAILED: " + msg)
+
+def countSubstr(hay: String, needle: String): Int = {
+    let hn = strLen(hay);
+    let nn = strLen(needle);
+    if (nn <= 0 || nn > hn) 0
+    else {
+        let cnt = cellNew(0);
+        let i = cellNew(0);
+        while (cellGet(i) <= hn - nn) {
+            let pos = cellGet(i);
+            let matched = cellNew(true);
+            let j = cellNew(0);
+            while (cellGet(j) < nn && cellGet(matched)) {
+                if (strByteAt(hay, pos + cellGet(j)) != strByteAt(needle, cellGet(j))) {
+                    cellSet(matched, false)
+                } else ();
+                cellSet(j, cellGet(j) + 1)
+            };
+            if (cellGet(matched)) {
+                cellSet(cnt, cellGet(cnt) + 1);
+                cellSet(i, pos + nn)
+            } else {
+                cellSet(i, pos + 1)
+            }
+        };
+        cellGet(cnt)
+    }
+}
+
+// ---- Part 1: Unit Tests (Table, Scale, Stat, Regression & Edge Cases) ----
+
+def runUnitTests(): Result Void String = {
+    // 1. Calendar roundtrip
+    let ep = epochFromYmdHms(2024, 2, 29, 14, 30, 45);
+    let (yy, mm, dd, hh, mi, ss) = ymdHmsFromEpoch(ep);
+    assertTrue("leap year roundtrip", yy == 2024 && mm == 2 && dd == 29 && hh == 14 && mi == 30 && ss == 45)?;
+
+    // 2. NaN / Inf / Finiteness
+    let inf = 1.0 / 0.0;
+    let ninf = -1.0 / 0.0;
+    assertTrue("isNan", isNan(nanVal()))?;
+    assertTrue("isInf +", isInf(inf))?;
+    assertTrue("isInf -", isInf(ninf))?;
+    assertTrue("isFinite", isFinite(42.5) && !isFinite(inf) && !isFinite(nanVal()))?;
+
+    // 3. Transforms roundtrip
+    let trs = [TransLinear, TransLog10, TransSymlog(1.0), TransSqrt, TransReverse];
+    assertTrue("log10 rt", abs(invertTransform(TransLog10, applyTransform(TransLog10, 250.0)) - 250.0) < 1.0e-6)?;
+    assertTrue("symlog + rt", abs(invertTransform(TransSymlog(2.0), applyTransform(TransSymlog(2.0), 15.0)) - 15.0) < 1.0e-6)?;
+    assertTrue("symlog - rt", abs(invertTransform(TransSymlog(2.0), applyTransform(TransSymlog(2.0), -35.0)) - (-35.0)) < 1.0e-6)?;
+    assertTrue("sqrt rt", abs(invertTransform(TransSqrt, applyTransform(TransSqrt, 9.0)) - 9.0) < 1.0e-6)?;
+    assertTrue("reverse rt", abs(invertTransform(TransReverse, applyTransform(TransReverse, 7.5)) - 7.5) < 1.0e-6)?;
+
+    // 4. Formatting edge cases (tiny, huge, percent, currency, sci, compact)
+    assertTrue("fmt tiny sci", countSubstr(fmtTick(1.2e-6), "e-6") == 1)?;
+    assertTrue("fmt billion", fmtTick(2.5e9) == "2.5B")?;
+    assertTrue("fmt huge sci", countSubstr(fmtTick(5.0e14), "e14") == 1)?;
+    assertTrue("fmt percent", formatTickValue(FmtPercent(1), 0.125) == "12.5%")?;
+    assertTrue("fmt currency neg", formatTickValue(FmtCurrency("$", 2), -12.5) == "-$12.5")?;
+    assertTrue("cjk width > ascii", estimateTextWidth("收益归因", 12.0, false) > estimateTextWidth("abcd", 12.0, false))?;
+
+    // 5. Stat accuracy: Heapsort, Boxplot, OLS, LOESS, KDE integral, ECDF, NormInvCdf
+    let arr = arrayNew(6, 0.0);
+    arraySet(arr, 0, 5.0); arraySet(arr, 1, 1.0); arraySet(arr, 2, 4.0);
+    arraySet(arr, 3, 2.0); arraySet(arr, 4, 3.0); arraySet(arr, 5, 25.0);
+    let bs = computeBoxplot(arr, 6);
+    assertTrue("boxplot valid", bs.valid)?;
+    assertTrue("boxplot median", abs(bs.median - 3.5) < 1.0e-6)?;
+    assertTrue("boxplot outlier detected", vecLen(bs.outliers) == 1)?;
+
+    // OLS exact fit y = 2x + 3
+    let ox = arrayNew(5, 0.0);
+    let oy = arrayNew(5, 0.0);
+    let i = cellNew(0);
+    while (cellGet(i) < 5) {
+        let k = cellGet(i);
+        arraySet(ox, k, intToFloat(k));
+        arraySet(oy, k, 2.0 * intToFloat(k) + 3.0);
+        cellSet(i, k + 1)
+    };
+    let fit = computeOls(ox, oy, 5);
+    assertTrue("ols slope=2", fit.valid && abs(fit.slope - 2.0) < 1.0e-9 && abs(fit.intercept - 3.0) < 1.0e-9)?;
+    let loess = computeLoessCurve(ox, oy, 5, 0.8, 10);
+    assertTrue("loess 10 pts", vecLen(loess) == 10)?;
+
+    // KDE integral ~ 1.0
+    let sample = arrayNew(40, 0.0);
+    let j = cellNew(0);
+    while (cellGet(j) < 40) {
+        let t = intToFloat(cellGet(j));
+        arraySet(sample, cellGet(j), sin(t * 0.37) + 0.5 * cos(t * 1.1));
+        cellSet(j, cellGet(j) + 1)
+    };
+    let kde = computeKde(sample, 40, 80, 1.0);
+    let area = cellNew(0.0);
+    let ki = cellNew(1);
+    while (cellGet(ki) < vecLen(kde)) {
+        let p0 = vecGetOr(kde, cellGet(ki) - 1, MkDensityPt { x: 0.0, density: 0.0 });
+        let p1 = vecGetOr(kde, cellGet(ki), MkDensityPt { x: 0.0, density: 0.0 });
+        cellSet(area, cellGet(area) + 0.5 * (p0.density + p1.density) * (p1.x - p0.x));
+        cellSet(ki, cellGet(ki) + 1)
+    };
+    assertTrue("kde integral ~1", abs(cellGet(area) - 1.0) < 0.08)?;
+
+    // Histogram density integral ~ 1.0
+    let hbins = computeHistogramBounds(sample, 40, 10, true, None, None);
+    let hArea = cellNew(0.0);
+    let hi = cellNew(0);
+    while (cellGet(hi) < vecLen(hbins)) {
+        let b = vecGetOr(hbins, cellGet(hi), MkHistBin { x0: 0.0, x1: 0.0, count: 0.0 });
+        cellSet(hArea, cellGet(hArea) + b.count * (b.x1 - b.x0));
+        cellSet(hi, cellGet(hi) + 1)
+    };
+    assertTrue("hist density integral ~1", abs(cellGet(hArea) - 1.0) < 1.0e-6)?;
+
+    // ECDF & Normal inverse CDF
+    let ecdf = computeEcdf(sample, 40);
+    assertTrue("ecdf ends at 1.0", abs(vecGetOr(ecdf, 39, MkEcdfPt { x: 0.0, cdf: 0.0 }).cdf - 1.0) < 1.0e-9)?;
+    assertTrue("normInvCdf 0.5", abs(normInvCdf(0.5)) < 1.0e-6)?;
+    assertTrue("normInvCdf 0.975", abs(normInvCdf(0.975) - 1.959964) < 1.0e-4)?;
+
+    // 6. Regression tests for P0 bugs
+    // 6a. labs("Title", "", "") hides axis labels (must NOT print column names "f1_col" / "f2_col")
+    let tLbl = tableFromCols([colStrList("f1_col", ["A", "B"]), colFloatList("f2_col", [1.0, 2.0])]);
+    let svgLbl = toSvg(ggplot(tLbl, aes([x("f1_col"), y("f2_col")])) + geomCol([]) + labs("Only Title", "", ""), 400, 300);
+    assertTrue("labs empty hides x col", countSubstr(svgLbl, ">f1_col<") == 0)?;
+    assertTrue("labs empty hides y col", countSubstr(svgLbl, ">f2_col<") == 0)?;
+
+    // 6b. NaN breaks GeomLine into two distinct <polyline> segments
+    let tGap = xyTable([0.0, 1.0, 2.0, 3.0, 4.0], [1.0, 2.0, nanVal(), 4.0, 5.0]);
+    let svgGap = toSvg(ggplot(tGap, aes([x("x"), y("y")])) + geomLine([]), 400, 300);
+    assertTrue("NaN breaks polyline into 2", countSubstr(svgGap, "<polyline") == 2)?;
+
+    // 6c. layerData with different row count (shorter & longer) does not crash or truncate
+    let tMain = xyTable([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    let tShort = xyTable([1.0, 4.0], [2.5, 5.5]);
+    let svgLD = toSvg(ggplot(tMain, aes([x("x"), y("y")])) + geomLine([]) + geomPoint([layerData(tShort)]), 400, 300);
+    assertTrue("layerData renders 2 points", countSubstr(svgLD, "<circle") == 2)?;
+
+    // 6d. Diverging palette anchors midpoint at 0 when data spans negative to positive
+    let tDiv = tableFromCols([
+        colStrList("a", ["X", "Y"]), colStrList("b", ["X", "Y"]), colFloatList("v", [-0.42, 1.00]),
+    ]);
+    let svgDiv = toSvg(ggplot(tDiv, aes([x("a"), y("b"), fill("v")])) + geomTile([]) + scaleFillDiverging(), 400, 300);
+    assertTrue("diverging colorbar anchors 0", countSubstr(svgDiv, ">0<") >= 1 && countSubstr(svgDiv, ">0.29<") == 0)?;
+
+    // 6e. Direct native PlotSource instances (List Float, List (Float, Float), List (String, Float))
+    let svgSrc1 = toSvg(ggplot([1.0, 3.0, 2.0, 5.0], aes([x("index"), y("value")])) + geomLine([]), 320, 240);
+    let svgSrc2 = toSvg(ggplot([(0.0, 1.0), (1.0, 4.0), (2.0, 2.0)], aes([x("x"), y("y")])) + geomPoint([]), 320, 240);
+    let svgSrc3 = toSvg(ggplot([("Alpha", 10.0), ("Beta", 25.0)], aes([x("x"), y("y")])) + geomCol([]), 320, 240);
+    assertTrue("PlotSource List Float", strStartsWith(svgSrc1, "<svg"))?;
+    assertTrue("PlotSource List (Float, Float)", strStartsWith(svgSrc2, "<svg"))?;
+    assertTrue("PlotSource List (String, Float)", strStartsWith(svgSrc3, "<svg"))?;
+
+    // 6f. Edge cases: empty table, single row, constant column, ±Inf values
+    let svgEmpty = toSvg(ggplot(emptyTable(), aes([x("x"), y("y")])) + geomPoint([]), 320, 240);
+    let svgOne = toSvg(ggplot(xyTable([5.0], [5.0]), aes([x("x"), y("y")])) + geomPoint([]), 320, 240);
+    let svgInf = toSvg(ggplot(xyTable([0.0, 1.0, 2.0, 3.0], [1.0, inf, ninf, 4.0]), aes([x("x"), y("y")])) + geomPoint([]), 320, 240);
+    assertTrue("empty table safe", strStartsWith(svgEmpty, "<svg") && countSubstr(svgEmpty, "NaN") == 0)?;
+    assertTrue("single point safe", strStartsWith(svgOne, "<svg") && countSubstr(svgOne, "NaN") == 0)?;
+    assertTrue("inf values safe", strStartsWith(svgInf, "<svg") && countSubstr(svgInf, "NaN") == 0)?;
+
+    // 6g. Large dataset stress test (5,000 points, iterative Vec polyline, no stack overflow)
+    let bigN = 5000;
+    let bx = arrayNew(bigN, 0.0);
+    let by = arrayNew(bigN, 0.0);
+    let bi = cellNew(0);
+    while (cellGet(bi) < bigN) {
+        let k = cellGet(bi);
+        let t = intToFloat(k) * 0.01;
+        arraySet(bx, k, t);
+        arraySet(by, k, sin(t) + 0.3 * cos(t * 3.1));
+        cellSet(bi, k + 1)
+    };
+    let svgBig = toSvg(ggplot((bx, by), aes([x("x"), y("y")])) + geomLine([]), 600, 300);
+    assertTrue("5000-pt polyline ok", countSubstr(svgBig, "<polyline") == 1 && strLen(svgBig) > 20000)?;
+
+    printLn("  [PASS] All unit, statistical, edge-case & regression tests passed!");
+    Ok(())
+}
+
+// ---- Part 2: Comprehensive Visual Showcase Gallery ----
+
+def makeTimeMarketTable(): PlotTable = {
+    let nPer = 48;
+    let total = nPer * 3;
+    let t0 = epochFromYmd(2026, 1, 1);
+    let ts = arrayNew(total, 0.0);
+    let px = arrayNew(total, 0.0);
+    let ret = arrayNew(total, 0.0);
+    let sym = arrayNew(total, "");
+    let regime = arrayNew(total, "");
+
+    let i = cellNew(0);
+    while (cellGet(i) < nPer) {
+        let k = cellGet(i);
+        let t = intToFloat(k);
+        let ep = t0 + t * 86400.0 * 3.0;
+        let reg = if (k < 24) "H1" else "H2";
+
+        // BTC (with an intentional 2-bar NaN gap to verify break-on-NaN!)
+        let r0 = 0.012 + 0.025 * sin(t * 0.35) + 0.01 * cos(t * 0.9);
+        arraySet(ts, k, ep);
+        arraySet(px, k, if (k == 20 || k == 21) nanVal() else 100.0 + t * 1.6 + 8.0 * sin(t * 0.25));
+        arraySet(ret, k, r0 * 100.0);
+        arraySet(sym, k, "BTC");
+        arraySet(regime, k, reg);
+
+        // ETH
+        let j1 = nPer + k;
+        let r1 = 0.008 + 0.036 * cos(t * 0.32) - 0.015 * sin(t * 0.85);
+        arraySet(ts, j1, ep);
+        arraySet(px, j1, 100.0 + t * 1.1 + 12.0 * cos(t * 0.22));
+        arraySet(ret, j1, r1 * 100.0);
+        arraySet(sym, j1, "ETH");
+        arraySet(regime, j1, reg);
+
+        // SOL
+        let j2 = 2 * nPer + k;
+        let r2 = 0.015 + 0.045 * sin(t * 0.40 + 1.0);
+        arraySet(ts, j2, ep);
+        arraySet(px, j2, 100.0 + t * 2.2 + 15.0 * sin(t * 0.28 + 0.7));
+        arraySet(ret, j2, r2 * 100.0);
+        arraySet(sym, j2, "SOL");
+        arraySet(regime, j2, reg);
+
+        cellSet(i, k + 1)
+    };
+    tableFromCols([
+        colTime("date", ts),
+        colFloat("nav", px),
+        colFloat("ret_pct", ret),
+        colStr("asset", sym),
+        colStr("half", regime),
+    ])
+}
+
+def makeCorrTable(): PlotTable = {
+    let names = arrayNew(4, "");
+    arraySet(names, 0, "Mom"); arraySet(names, 1, "Carry");
+    arraySet(names, 2, "Vol"); arraySet(names, 3, "Value");
+    let vals = arrayNew(16, 0.0);
+    arraySet(vals, 0, 1.00);  arraySet(vals, 1, 0.35);  arraySet(vals, 2, -0.42); arraySet(vals, 3, -0.18);
+    arraySet(vals, 4, 0.35);  arraySet(vals, 5, 1.00);  arraySet(vals, 6, -0.25); arraySet(vals, 7, 0.52);
+    arraySet(vals, 8, -0.42); arraySet(vals, 9, -0.25); arraySet(vals, 10, 1.00); arraySet(vals, 11, 0.14);
+    arraySet(vals, 12, -0.18); arraySet(vals, 13, 0.52); arraySet(vals, 14, 0.14); arraySet(vals, 15, 1.00);
+    let xs = arrayNew(16, "");
+    let ys = arrayNew(16, "");
+    let lbs = arrayNew(16, "");
+    let r = cellNew(0);
+    while (cellGet(r) < 4) {
+        let c = cellNew(0);
+        while (cellGet(c) < 4) {
+            let idx = cellGet(r) * 4 + cellGet(c);
+            arraySet(xs, idx, arrayGet(names, cellGet(c)));
+            arraySet(ys, idx, arrayGet(names, cellGet(r)));
+            let v = arrayGet(vals, idx);
+            let s = if (v >= 0.99) "1.00" else if (v == 0.35) "0.35" else if (v == -0.42) "-0.42"
+                else if (v == -0.18) "-0.18" else if (v == -0.25) "-0.25" else if (v == 0.52) "0.52" else "0.14";
+            arraySet(lbs, idx, s);
+            cellSet(c, cellGet(c) + 1)
+        };
+        cellSet(r, cellGet(r) + 1)
+    };
+    tableFromCols([colStr("f1", xs), colStr("f2", ys), colFloat("corr", vals), colStr("lbl", lbs)])
+}
+
+def makeOhlcTable(): PlotTable = {
+    let n = 36;
+    let t0 = epochFromYmd(2026, 3, 1);
+    let ts = arrayNew(n, 0.0);
+    let o = arrayNew(n, 0.0);
+    let h = arrayNew(n, 0.0);
+    let l = arrayNew(n, 0.0);
+    let c = arrayNew(n, 0.0);
+    let dd = arrayNew(n, 0.0);
+    let peak = cellNew(100.0);
+    let cur = cellNew(100.0);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let k = cellGet(i);
+        let t = intToFloat(k);
+        let op = cellGet(cur);
+        let chg = 1.4 * sin(t * 0.45) + 0.9 * cos(t * 0.95) + 0.25;
+        let cl = op + chg;
+        let hi = (if (op > cl) op else cl) + 0.8 + abs(sin(t * 1.3)) * 1.2;
+        let lo = (if (op < cl) op else cl) - 0.8 - abs(cos(t * 1.1)) * 1.2;
+        if (cl > cellGet(peak)) cellSet(peak, cl) else ();
+        arraySet(ts, k, t0 + t * 86400.0);
+        arraySet(o, k, op);
+        arraySet(h, k, hi);
+        arraySet(l, k, lo);
+        arraySet(c, k, cl);
+        arraySet(dd, k, (cl - cellGet(peak)) / cellGet(peak));
+        cellSet(cur, cl);
+        cellSet(i, k + 1)
+    };
+    tableFromCols([
+        colTime("date", ts),
+        colFloat("open", o),
+        colFloat("high", h),
+        colFloat("low", l),
+        colFloat("close", c),
+        colFloat("drawdown", dd),
+    ])
+}
+
+def runVisualShowcase(): Result Void String = {
+    let outDir = "examples/out";
+    mkdirAll(outDir)?;
+    let df = makeTimeMarketTable();
+    let t0 = epochFromYmd(2026, 1, 1);
+
+    // 1. Time Axis + NaN Gap + LOESS w/ 95% SE + Shading + Arrow Annotation + Bottom Legend
+    let p1 = ggplot(df, aes([x("date"), y("nav"), color("asset")]))
+        + annotateRect(t0 + 20.0 * 3.0 * 86400.0, t0 + 30.0 * 3.0 * 86400.0, 95.0, 215.0, [fillHex("#FEF3C7"), alpha(0.55)])
+        + geomLine([lineWidth(2.1)])
+        + geomSmooth([smoothLoess(0.55), se(true), dashed(), lineWidth(1.4), alpha(0.75)])
+        + geomHline(100.0, [colorHex("#94A3B8"), dotted(), lineWidth(1.1)])
+        + annotateText(t0 + 25.0 * 3.0 * 86400.0, 206.0, "High-Vol Regime", [colorHex("#B45309"), textSize(10.5)])
+        + annotateArrow(t0 + 20.5 * 3.0 * 86400.0, 175.0, t0 + 20.5 * 3.0 * 86400.0, 145.0, [colorHex("#0072B2"), lineWidth(1.4)])
+        + annotateText(t0 + 20.5 * 3.0 * 86400.0, 182.0, "NaN Gap", [colorHex("#0072B2"), textSize(10.0)])
+        + labs("Multi-Asset NAV (Date Scale, LOESS + 95% SE, NaN Break)", "Date (UTC)", "NAV (Base = 100)")
+        + subtitle("Automatic calendar ticks, regime highlight, arrow annotation & bottom legend")
+        + caption("plot.gsa v0.1 — zero external dependencies")
+        + legendBottom()
+        + themeMinimal();
+    saveSvg(p1, 900, 500, outDir + "/01_time_loess_annotate.svg")?;
+    savePng(p1, 900, 500, outDir + "/01_time_loess_annotate.png")?;
+    assertTrue("01 png", fileExists(outDir + "/01_time_loess_annotate.png"))?;
+
+    // 2. Distributions Showcase: Violin + Density + ECDF + Normal Q-Q (2x2 Patchwork)
+    let pViolin = ggplot(df, aes([x("asset"), y("ret_pct"), fill("asset")]))
+        + geomViolin([alpha(0.85)])
+        + labs("Violin Distribution (KDE + IQR)", "Asset", "Return (%)")
+        + noLegend();
+    let pDens = ggplot(df, aes([x("ret_pct"), color("asset")]))
+        + geomDensity([lineWidth(2.0)])
+        + geomRug([alpha(0.5)])
+        + labs("Kernel Density + Rug", "Return (%)", "Density");
+    let pEcdf = ggplot(df, aes([x("ret_pct"), color("asset"), linetype("asset")]))
+        + geomEcdf([lineWidth(2.0)])
+        + scaleYPercent(0)
+        + labs("Empirical CDF (Linetype Mapped)", "Return (%)", "Cumulative %");
+    let pQq = ggplot(df, aes([y("ret_pct"), color("asset")]))
+        + geomQq([pointSize(3.0), alpha(0.85)])
+        + labs("Normal Q-Q Plot", "Theoretical Quantiles", "Sample Return (%)");
+    let distGrid = ((pViolin | pDens) / (pEcdf | pQq))
+        + collectGuides()
+        + plotAnnotation("Statistical Distributions & Diagnostics", "Violin, Gaussian KDE + Rug, ECDF, and Normal Q-Q", "Generated by plot.gsa v0.1")
+        + themeMinimal();
+    saveSvg(distGrid, 1080, 740, outDir + "/02_distributions_grid.svg")?;
+    savePng(distGrid, 1080, 740, outDir + "/02_distributions_grid.png")?;
+    assertTrue("02 png", fileExists(outDir + "/02_distributions_grid.png"))?;
+
+    // 3. Dark Mode Aligned Patchwork: (Grouped Boxplot | Zero-Anchored Diverging Heatmap) / Stacked Hist
+    let pBox = ggplot(df, aes([x("asset"), y("ret_pct"), fill("half")]))
+        + geomBoxplot([])
+        + geomHline(0.0, [colorHex("#64748B"), dashed(), lineWidth(1.0)])
+        + labs("Dodged Boxplot by Half-Year", "Asset", "Return (%)")
+        + legendTop();
+    let corrTbl = makeCorrTable();
+    let pHeat = plot(corrTbl, [
+        aes([x("f1"), y("f2"), fill("corr"), label("lbl")]),
+        geomTile([]),
+        geomText([colorHex("#0F172A"), textSize(11.0)]),
+        scaleFillDiverging(),
+        labs("Factor Correlation (0-Anchored Diverging)", "", ""),
+        legendTitle("Corr"),
+    ]);
+    let pHist = ggplot(df, aes([x("ret_pct"), fill("asset")]))
+        + geomHist([bins(16), positionStack(), alpha(0.88)])
+        + labs("Stacked Multi-Asset Return Histogram", "Return (%)", "Count");
+    let dash = vstackHeights([hstackWidths([pBox, pHeat], [1.1, 1.0]), pHist], [1.15, 0.95])
+        + plotAnnotation("Quant Research Dashboard (Weighted & Aligned Patchwork)", "", "Dark Theme · Diverging midpoint = 0 · Hidden heatmap axis titles")
+        + themeDark();
+    saveSvg(dash, 1080, 760, outDir + "/03_patchwork_dashboard.svg")?;
+    savePng(dash, 1080, 760, outDir + "/03_patchwork_dashboard.png")?;
+    assertTrue("03 png", fileExists(outDir + "/03_patchwork_dashboard.png"))?;
+
+    // 4. Financial Candlestick + Rolling MA + Auto Secondary Y Axis (Drawdown %)
+    let ohlc = makeOhlcTable();
+    let pQuant = ggplot(ohlc, aes([x("date")]))
+        + geomCandlestick([layerAes([openPx("open"), highPx("high"), lowPx("low"), closePx("close")])])
+        + geomSmooth([layerAes([y("close")]), smoothRolling(5), colorHex("#38BDF8"), lineWidth(2.0)])
+        + geomArea([layerAes([y("drawdown")]), onSecY(), colorHex("#F97316"), alpha(0.75), lineWidth(1.6)])
+        + secYAxisAutoColored("Drawdown (%)", FmtPercent(1), "#F97316")
+        + scaleYCurrency("$", 0)
+        + labs("OHLC Candlestick + 5d Rolling MA + Secondary Drawdown Axis", "Date", "Price (USD)")
+        + subtitle("Primary axis: USD candlesticks + rolling smooth | Secondary right axis: auto-scaled drawdown %")
+        + themeDark();
+    saveSvg(pQuant, 960, 480, outDir + "/04_candlestick_dual_axis.svg")?;
+    savePng(pQuant, 960, 480, outDir + "/04_candlestick_dual_axis.png")?;
+    assertTrue("04 png", fileExists(outDir + "/04_candlestick_dual_axis.png"))?;
+
+    // 5. Advanced Channels, Errorbars, Symlog, FacetGrid & Polar Donut/Rose
+    let expTbl = tableFromCols([
+        colStrList("model", ["Baseline", "LoRA", "MoE", "Full"]),
+        colFloatList("score", [72.4, 78.9, 83.2, 86.5]),
+        colFloatList("lo", [70.1, 76.8, 81.5, 84.9]),
+        colFloatList("hi", [74.7, 81.0, 84.9, 88.1]),
+        colFloatList("params", [7.0, 14.0, 32.0, 70.0]),
+        colStrList("tier", ["Small", "Small", "Large", "Large"]),
+    ]);
+    let pErr = ggplot(expTbl, aes([x("model"), y("score"), ymin("lo"), ymax("hi"), color("tier"), size("params"), shape("tier")]))
+        + geomErrorbar([lineWidth(1.8)])
+        + geomPoint([alpha(0.95)])
+        + scaleSizeRange(4.0, 9.5)
+        + coordFlip()
+        + labs("Model Ablation (Errorbars + Size + Shape + Flip)", "Model", "Benchmark Score")
+        + themeClassic();
+
+    let allocTbl = catValTable(["Equities", "Crypto", "Rates", "FX", "Cash"], [38.0, 24.0, 18.0, 12.0, 8.0]);
+    let pDonut = ggplot(allocTbl, aes([x("category"), y("value"), fill("category")]))
+        + coordDonut(0.52)
+        + scaleFillTableau10()
+        + labs("Portfolio Allocation (Donut)", "", "")
+        + themeVoid();
+
+    let pRose = ggplot(allocTbl, aes([x("category"), y("value"), fill("category")]))
+        + coordPolar(false, 0.12, 0.0)
+        + scaleFillSet2()
+        + labs("Risk Budget (Nightingale Rose)", "", "")
+        + noLegend()
+        + themeVoid();
+
+    let pAdv = (pErr | (pDonut / pRose))
+        + plotAnnotation("P1/P2 Feature Showcase: Errorbars, Multi-Channel Legends & Polar Coords", "", "")
+        + themeMinimal();
+    saveSvg(pAdv, 1080, 620, outDir + "/05_advanced_polar_channels.svg")?;
+    savePng(pAdv, 1080, 620, outDir + "/05_advanced_polar_channels.png")?;
+    assertTrue("05 png", fileExists(outDir + "/05_advanced_polar_channels.png"))?;
+
+    // 6. FacetGrid (2x2) + Symlog + Step
+    let gridTbl = tableFromCols([
+        colFloatList("t", [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]),
+        colFloatList("pnl", [-12.0, 2.0, 45.0, 120.0, -80.0, -5.0, 10.0, 35.0, 5.0, 25.0, -3.0, 60.0, -150.0, -20.0, 8.0, 90.0]),
+        colStrList("mkt", ["Crypto", "Crypto", "Crypto", "Crypto", "Crypto", "Crypto", "Crypto", "Crypto",
+                           "A-Share", "A-Share", "A-Share", "A-Share", "A-Share", "A-Share", "A-Share", "A-Share"]),
+        colStrList("strat", ["Trend", "Trend", "Trend", "Trend", "Carry", "Carry", "Carry", "Carry",
+                             "Trend", "Trend", "Trend", "Trend", "Carry", "Carry", "Carry", "Carry"]),
+    ]);
+    let pGrid = ggplot(gridTbl, aes([x("t"), y("pnl"), color("strat")]))
+        + geomStep([lineWidth(2.2)])
+        + geomPoint([pointSize(3.2)])
+        + geomHline(0.0, [colorHex("#94A3B8"), dashed(), lineWidth(1.0)])
+        + scaleYSymlog(5.0)
+        + facetGrid("mkt", "strat")
+        + labs("FacetGrid (Market x Strategy) with Symlog Y & Step Geom", "Quarter", "PnL (Symlog)")
+        + noLegend()
+        + themeBw();
+    saveSvg(pGrid, 860, 520, outDir + "/06_facet_grid_symlog_step.svg")?;
+    savePng(pGrid, 860, 520, outDir + "/06_facet_grid_symlog_step.png")?;
+    assertTrue("06 png", fileExists(outDir + "/06_facet_grid_symlog_step.png"))?;
+
+    printLn("  [PASS] All 6 visual showcase charts (SVG + Retina PNG) generated!");
+    Ok(())
+}
+
+def main(): Void = {
+    printLn("Running plot.gsa v0.1 unit & showcase test suite...");
+    let res = runUnitTests();
+    match res {
+        Err(e) -> { eprintLn("FAIL: " + e); exit(1) },
+        Ok(_) -> match runVisualShowcase() {
+            Err(e) -> { eprintLn("FAIL: " + e); exit(1) },
+            Ok(_) -> printLn("plot.gsa v0.1: all tests passed!"),
+        },
+    }
+}

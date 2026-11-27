@@ -1,0 +1,6 @@
+build/
+examples/out/
+geisha.local.toml
+.DS_Store
+*.o
+*.wasm

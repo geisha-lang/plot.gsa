@@ -1,0 +1,16 @@
+name = "plot"
+version = "0.1.0"
+src_dir = "src"
+tests = ["tests/spec.gsa"]
+
+[[target.native.when]]
+os = "macos"
+c_sources = ["native/plot_png_macos.m"]
+c_flags = ["-fobjc-arc", "-O2"]
+link_flags = ["-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "CoreText", "-framework", "ImageIO"]
+
+[[target.native.when]]
+os = "linux"
+c_sources = ["native/plot_png_software.c"]
+c_flags = ["-O2", "-std=c99"]
+link_flags = ["-lm"]

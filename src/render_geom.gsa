@@ -1,0 +1,1828 @@
+// Geometry & Polar Coordinate Rendering Engine (`plot.render_geom`).
+// Implements all 31 geoms (Point, Line, Path, Step, Area, Ribbon, Col, Bar, Hist,
+// Boxplot, Violin, Density, Ecdf, Rug, Qq, Tile, Rect, Errorbar, Linerange, Pointrange,
+// Segment, Arrow, Hline, Vline, Abline, Text, Label, Smooth, Candlestick, Ohlc, Annotate)
+// plus CoordPolar (pie, donut, polar bar, radar).
+
+use std.option.{Option, Some, None}
+use std.vec.{Vec, vecNew, vecPush, vecLen, vecGetOr}
+use std.map.{strMapNew, strMapGet, strMapInsert}
+use std.math.{abs, sin, cos, pi, sqrt, floor, ceil}
+use plot.table.{
+    PlotTable, isFinite, isNan, nanVal,
+    colToFloats, colToStrings
+}
+use plot.color.{Color, withAlpha, transparent, hex, pickDiscreteColorNamed}
+use plot.scene.{
+    PlotScene, Point2, Pt, LineStyle, LineSolid, LineDashed,
+    AnchorStart, AnchorMiddle, AnchorEnd,
+    sceneRect, sceneCircle, sceneLine, scenePolyline, scenePolygon, sceneText,
+    sceneMarker, sceneArrowHead
+}
+use plot.scale.{
+    estimateTextWidth, distinctStringsIndexed, indexOfString,
+    applyTransform, invertTransform
+}
+use plot.stat.{
+    HistBin, MkHistBin, computeHistogramBounds,
+    BoxStats, computeBoxplot,
+    SmoothPoint, MkSmoothPt, computeOlsCurve, computeLoessCurve, computeRollingCurve,
+    DensityPoint, MkDensityPt, computeKde, computeKdeEx,
+    EcdfPoint, MkEcdfPt, computeEcdf,
+    QqPoint, MkQqPt, computeQq,
+    sortIndicesByKey, collectSortedFinite, sortedQuantile
+}
+use plot.ast.{
+    Aes, Layer, LayerStyle, GeomKind, PositionKind, SmoothMethod, Annotation,
+    GeomPoint, GeomLine, GeomPath, GeomStep, GeomArea, GeomRibbon,
+    GeomCol, GeomBar, GeomHist, GeomBoxplot, GeomViolin, GeomDensity,
+    GeomEcdf, GeomRug, GeomQq, GeomTile, GeomRect,
+    GeomErrorbar, GeomLinerange, GeomPointrange, GeomSegment, GeomArrow,
+    GeomHline, GeomVline, GeomAbline, GeomText, GeomLabel, GeomSmooth,
+    GeomCandlestick, GeomOhlc, GeomAnnotate,
+    PosIdentity, PosStack, PosDodge, PosFill, PosJitter,
+    SmoothOls, SmoothLoess, SmoothRolling,
+    AnnotText, AnnotRect, AnnotSegment,
+    CoordSpec, CoordCartesian, CoordPolar,
+    PlotSpec, mergeAes, defaultLayerStyle
+}
+use plot.render_scale.{
+    FacetFilter, collectRowsForTable,
+    AxisScale, ScaleCont, ScaleDisc, mapToUnit, toPixel,
+    GuideBundle, ColorGuide, ColorGuideDiscrete, ColorGuideContinuous, ColorGuideNone,
+    resolveAlpha, resolveColor, resolveFill, resolveSize, resolveShape, resolveLineStyle,
+    computeMinPositiveStep
+}
+
+// Deterministic reproducible pseudo-random offset in [-0.5, 0.5] for PosJitter.
+def jitterHash(seed: Int): Float = {
+    let h1 = ((seed * 1103515245 + 12345) & 0x7fffffff);
+    let h2 = ((h1 * 1664525 + 1013904223) & 0x7fffffff);
+    intToFloat(h2 % 10001) / 10000.0 - 0.5
+}
+
+// Sort a subset of row indices ascending by numeric x (when xNum is Some).
+def sortRowsByX(rows: Vec Int, xNum: Option (MutArray Float)): Vec Int = match xNum {
+    None -> rows,
+    Some(xa) -> {
+        let n = vecLen(rows);
+        if (n <= 1) rows
+        else {
+            let keys = arrayNew(n, 0.0);
+            let idxs = arrayNew(n, 0);
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let r = vecGetOr(rows, cellGet(i), 0);
+                let xv = arrayGet(xa, r);
+                arraySet(keys, cellGet(i), if (isFinite(xv)) xv else 1.0e300);
+                arraySet(idxs, cellGet(i), r);
+                cellSet(i, cellGet(i) + 1)
+            };
+            sortIndicesByKey(keys, idxs, n);
+            let out = vecNew();
+            let j = cellNew(0);
+            while (cellGet(j) < n) {
+                vecPush(out, arrayGet(idxs, cellGet(j)));
+                cellSet(j, cellGet(j) + 1)
+            };
+            out
+        }
+    },
+}
+
+// Partition rows into per-group Vec<Int> in O(N) using a StrMap!
+def partitionRowsByGroup(
+    rows: Vec Int, gStr: Option (MutArray String)
+): (Vec String, Vec (Vec Int)) = match gStr {
+    None -> {
+        let names = vecNew();
+        let buckets = vecNew();
+        vecPush(names, "__all__");
+        vecPush(buckets, rows);
+        (names, buckets)
+    },
+    Some(ga) -> {
+        let idxMap = strMapNew();
+        let names = vecNew();
+        let buckets = vecNew();
+        let n = vecLen(rows);
+        let i = cellNew(0);
+        while (cellGet(i) < n) {
+            let r = vecGetOr(rows, cellGet(i), 0);
+            let g = arrayGet(ga, r);
+            match strMapGet(idxMap, g) {
+                Some(bi) -> {
+                    let b = vecGetOr(buckets, bi, vecNew());
+                    vecPush(b, r)
+                },
+                None -> {
+                    let bi = vecLen(names);
+                    strMapInsert(idxMap, g, bi);
+                    vecPush(names, g);
+                    let b = vecNew();
+                    vecPush(b, r);
+                    vecPush(buckets, b)
+                },
+            };
+            cellSet(i, cellGet(i) + 1)
+        };
+        (names, buckets)
+    },
+}
+
+def drawOutliersVec(
+    scene: PlotScene, flip: Bool, px: Float, py: Float, pw: Float, ph: Float,
+    ux: Float, yScale: AxisScale, outs: Vec Float, col: Color
+): Void = {
+    let n = vecLen(outs);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let uy = mapToUnit(yScale, vecGetOr(outs, cellGet(i), nanVal()), "");
+        if (isFinite(uy)) {
+            let Pt(cx, cy) = toPixel(flip, px, py, pw, ph, ux, uy);
+            sceneCircle(scene, cx, cy, 2.8, transparent(), col, 1.3)
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    }
+}
+
+def continuousSlotWidth(xScale: AxisScale, xNum: Option (MutArray Float), rows: Vec Int, fallbackDiv: Int): Float =
+    match xScale {
+        ScaleDisc { cats } -> {
+            let nc = vecLen(cats);
+            1.0 / intToFloat(if (nc < 1) 1 else nc)
+        },
+        ScaleCont { lo, hi, ticks: _, trans, fmt: _ } -> match xNum {
+            Some(xa) -> {
+                let step = computeMinPositiveStep(xa, rows);
+                // Convert data step to unit width near domain midpoint
+                let mid = invertTransform(trans, (lo + hi) * 0.5);
+                let u0 = mapToUnit(xScale, mid, "");
+                let u1 = mapToUnit(xScale, mid + step, "");
+                let du = abs(u1 - u0);
+                if (isFinite(du) && du > 1.0e-5 && du <= 0.5) du
+                else 1.0 / intToFloat(if (fallbackDiv < 2) 10 else fallbackDiv)
+            },
+            None -> 1.0 / intToFloat(if (fallbackDiv < 2) 10 else fallbackDiv),
+        },
+    }
+
+// ---- Render Single Cartesian Layer ----
+
+pub def renderLayer(
+    scene: PlotScene, spec: PlotSpec, layer: Layer, layerIdx: Int,
+    flt: FacetFilter, xScale: AxisScale, primYScale: AxisScale, secYScaleOpt: Option AxisScale,
+    guides: GuideBundle, px: Float, py: Float, pw: Float, ph: Float
+): Void = {
+    let yScale = if (layer.style.useSecY) {
+        match secYScaleOpt { Some(sy) -> sy, None -> primYScale }
+    } else primYScale;
+
+    let tbl = match layer.style.frame { Some(t) -> t, None -> spec.frame };
+    let rows = collectRowsForTable(tbl, flt);
+    let effAes = mergeAes(layer.style.aes, spec.aes);
+
+    let xNum = match effAes.x { Some(c) -> colToFloats(tbl, c), None -> None };
+    let xStr = match effAes.x { Some(c) -> colToStrings(tbl, c), None -> None };
+    let yNum = match effAes.y { Some(c) -> colToFloats(tbl, c), None -> None };
+    let yStr = match effAes.y { Some(c) -> colToStrings(tbl, c), None -> None };
+    let yMinNum = match effAes.ymin { Some(c) -> colToFloats(tbl, c), None -> None };
+    let yMaxNum = match effAes.ymax { Some(c) -> colToFloats(tbl, c), None -> None };
+    let xMinNum = match effAes.xmin { Some(c) -> colToFloats(tbl, c), None -> None };
+    let xMaxNum = match effAes.xmax { Some(c) -> colToFloats(tbl, c), None -> None };
+    let xEndNum = match effAes.xend { Some(c) -> colToFloats(tbl, c), None -> None };
+    let yEndNum = match effAes.yend { Some(c) -> colToFloats(tbl, c), None -> None };
+    let openNum = match effAes.openCol { Some(c) -> colToFloats(tbl, c), None -> None };
+    let highNum = match effAes.highCol { Some(c) -> colToFloats(tbl, c), None -> None };
+    let lowNum = match effAes.lowCol { Some(c) -> colToFloats(tbl, c), None -> None };
+    let closeNum = match effAes.closeCol { Some(c) -> colToFloats(tbl, c), None -> None };
+
+    let cStr = match effAes.color { Some(c) -> colToStrings(tbl, c), None -> None };
+    let cNum = match effAes.color { Some(c) -> colToFloats(tbl, c), None -> None };
+    let fStr = match effAes.fill { Some(c) -> colToStrings(tbl, c), None -> None };
+    let fNum = match effAes.fill { Some(c) -> colToFloats(tbl, c), None -> None };
+    let gColName = match effAes.group {
+        Some(c) -> Some(c),
+        None -> match effAes.color {
+            Some(c) -> Some(c),
+            None -> match effAes.fill { Some(c) -> Some(c), None -> effAes.linetype },
+        },
+    };
+    let gStr = match gColName { Some(c) -> colToStrings(tbl, c), None -> None };
+    let lblStr = match effAes.label { Some(c) -> colToStrings(tbl, c), None -> None };
+    let szNum = match effAes.size { Some(c) -> colToFloats(tbl, c), None -> None };
+    let shStr = match effAes.shape { Some(c) -> colToStrings(tbl, c), None -> None };
+    let ltStr = match effAes.linetype { Some(c) -> colToStrings(tbl, c), None -> None };
+    let alNum = match effAes.alphaCol { Some(c) -> colToFloats(tbl, c), None -> None };
+
+    let n = vecLen(rows);
+    let flip = match spec.coord {
+        CoordCartesian { flip: fl, xLim: _, yLim: _, fixedRatio: _ } -> fl,
+        _ -> false,
+    };
+
+    let getUX = (r: Int) -> {
+        let nv = match xNum { Some(a) -> arrayGet(a, r), None -> nanVal() };
+        let sv = match xStr { Some(a) -> arrayGet(a, r), None -> "" };
+        mapToUnit(xScale, nv, sv)
+    };
+    let getUY = (r: Int) -> {
+        let nv = match yNum { Some(a) -> arrayGet(a, r), None -> nanVal() };
+        let sv = match yStr { Some(a) -> arrayGet(a, r), None -> "" };
+        mapToUnit(yScale, nv, sv)
+    };
+    let pal = spec.colorScale.palette;
+    let fpal = spec.fillScale.palette;
+
+    match layer.kind {
+        GeomPoint -> {
+            let (jxAmp, jyAmp) = match layer.style.position {
+                PosJitter(w, h) -> (w, h),
+                _ -> (0.0, 0.0),
+            };
+            let slotX = match xScale {
+                ScaleDisc { cats } -> 1.0 / intToFloat(if (vecLen(cats) < 1) 1 else vecLen(cats)),
+                _ -> 0.04,
+            };
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let r = vecGetOr(rows, cellGet(i), 0);
+                let ux0 = getUX(r);
+                let uy0 = getUY(r);
+                if (isFinite(ux0) && isFinite(uy0)) {
+                    let ux = ux0 + jitterHash(r * 31 + 7) * jxAmp * slotX;
+                    let uy = uy0 + jitterHash(r * 67 + 19) * jyAmp * 0.04;
+                    let Pt(cx, cy) = toPixel(flip, px, py, pw, ph, ux, uy);
+                    let a = resolveAlpha(layer.style, guides.alphaGuide, alNum, r);
+                    let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, a);
+                    let rad = resolveSize(layer.style, guides.sizeGuide, szNum, r);
+                    let sh = resolveShape(layer.style, guides.shapeGuide, shStr, r);
+                    sceneMarker(scene, sh, cx, cy, rad, col)
+                } else ();
+                cellSet(i, cellGet(i) + 1)
+            }
+        },
+
+        GeomLine -> {
+            let (_, buckets) = partitionRowsByGroup(rows, gStr);
+            let ng = vecLen(buckets);
+            let gi = cellNew(0);
+            while (cellGet(gi) < ng) {
+                let gRows = sortRowsByX(vecGetOr(buckets, cellGet(gi), vecNew()), xNum);
+                let m = vecLen(gRows);
+                let seg = cellNew(vecNew());
+                let firstRow = cellNew(0 - 1);
+                let i = cellNew(0);
+                while (cellGet(i) < m) {
+                    let r = vecGetOr(gRows, cellGet(i), 0);
+                    let ux = getUX(r);
+                    let uy = getUY(r);
+                    if (isFinite(ux) && isFinite(uy)) {
+                        if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
+                        vecPush(cellGet(seg), toPixel(flip, px, py, pw, ph, ux, uy))
+                    } else {
+                        // Break line on NaN/Inf!
+                        if (vecLen(cellGet(seg)) >= 2 && cellGet(firstRow) >= 0) {
+                            let fr = cellGet(firstRow);
+                            let a = resolveAlpha(layer.style, guides.alphaGuide, alNum, fr);
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, a);
+                            let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                            scenePolyline(scene, cellGet(seg), col, layer.style.lineWidth, ls)
+                        } else ();
+                        cellSet(seg, vecNew())
+                    };
+                    cellSet(i, cellGet(i) + 1)
+                };
+                if (vecLen(cellGet(seg)) >= 2 && cellGet(firstRow) >= 0) {
+                    let fr = cellGet(firstRow);
+                    let a = resolveAlpha(layer.style, guides.alphaGuide, alNum, fr);
+                    let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, a);
+                    let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                    scenePolyline(scene, cellGet(seg), col, layer.style.lineWidth, ls)
+                } else ();
+                cellSet(gi, cellGet(gi) + 1)
+            }
+        },
+
+        GeomPath -> {
+            // Preserves input row order (does NOT sort by x), breaks on NaN/Inf
+            let (_, buckets) = partitionRowsByGroup(rows, gStr);
+            let ng = vecLen(buckets);
+            let gi = cellNew(0);
+            while (cellGet(gi) < ng) {
+                let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
+                let m = vecLen(gRows);
+                let seg = cellNew(vecNew());
+                let firstRow = cellNew(0 - 1);
+                let i = cellNew(0);
+                while (cellGet(i) < m) {
+                    let r = vecGetOr(gRows, cellGet(i), 0);
+                    let ux = getUX(r);
+                    let uy = getUY(r);
+                    if (isFinite(ux) && isFinite(uy)) {
+                        if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
+                        vecPush(cellGet(seg), toPixel(flip, px, py, pw, ph, ux, uy))
+                    } else {
+                        if (vecLen(cellGet(seg)) >= 2 && cellGet(firstRow) >= 0) {
+                            let fr = cellGet(firstRow);
+                            let a = resolveAlpha(layer.style, guides.alphaGuide, alNum, fr);
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, a);
+                            let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                            scenePolyline(scene, cellGet(seg), col, layer.style.lineWidth, ls)
+                        } else ();
+                        cellSet(seg, vecNew())
+                    };
+                    cellSet(i, cellGet(i) + 1)
+                };
+                if (vecLen(cellGet(seg)) >= 2 && cellGet(firstRow) >= 0) {
+                    let fr = cellGet(firstRow);
+                    let a = resolveAlpha(layer.style, guides.alphaGuide, alNum, fr);
+                    let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, a);
+                    let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                    scenePolyline(scene, cellGet(seg), col, layer.style.lineWidth, ls)
+                } else ();
+                cellSet(gi, cellGet(gi) + 1)
+            }
+        },
+
+        GeomStep -> {
+            let (_, buckets) = partitionRowsByGroup(rows, gStr);
+            let ng = vecLen(buckets);
+            let gi = cellNew(0);
+            while (cellGet(gi) < ng) {
+                let gRows = sortRowsByX(vecGetOr(buckets, cellGet(gi), vecNew()), xNum);
+                let m = vecLen(gRows);
+                let seg = cellNew(vecNew());
+                let prevUY = cellNew(nanVal());
+                let firstRow = cellNew(0 - 1);
+                let i = cellNew(0);
+                while (cellGet(i) < m) {
+                    let r = vecGetOr(gRows, cellGet(i), 0);
+                    let ux = getUX(r);
+                    let uy = getUY(r);
+                    if (isFinite(ux) && isFinite(uy)) {
+                        if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
+                        if (isFinite(cellGet(prevUY))) {
+                            // Horizontal step to new x at previous y
+                            vecPush(cellGet(seg), toPixel(flip, px, py, pw, ph, ux, cellGet(prevUY)))
+                        } else ();
+                        vecPush(cellGet(seg), toPixel(flip, px, py, pw, ph, ux, uy));
+                        cellSet(prevUY, uy)
+                    } else {
+                        if (vecLen(cellGet(seg)) >= 2 && cellGet(firstRow) >= 0) {
+                            let fr = cellGet(firstRow);
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
+                            let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                            scenePolyline(scene, cellGet(seg), col, layer.style.lineWidth, ls)
+                        } else ();
+                        cellSet(seg, vecNew());
+                        cellSet(prevUY, nanVal())
+                    };
+                    cellSet(i, cellGet(i) + 1)
+                };
+                if (vecLen(cellGet(seg)) >= 2 && cellGet(firstRow) >= 0) {
+                    let fr = cellGet(firstRow);
+                    let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
+                    let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                    scenePolyline(scene, cellGet(seg), col, layer.style.lineWidth, ls)
+                } else ();
+                cellSet(gi, cellGet(gi) + 1)
+            }
+        },
+
+        GeomArea -> {
+            let isStacked = match layer.style.position { PosStack -> true, PosFill -> true, _ -> false };
+            let isFill100 = match layer.style.position { PosFill -> true, _ -> false };
+            let (_, buckets) = partitionRowsByGroup(rows, gStr);
+            let ng = vecLen(buckets);
+
+            if (isStacked && ng > 1) {
+                // Precompute per-x total for PosFill
+                let totalMap = strMapNew();
+                if (isFill100) {
+                    let ti = cellNew(0);
+                    while (cellGet(ti) < n) {
+                        let r = vecGetOr(rows, cellGet(ti), 0);
+                        let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
+                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> 0.0 };
+                        if (isFinite(yv)) {
+                            let prev = match strMapGet(totalMap, xk) { Some(p) -> p, None -> 0.0 };
+                            strMapInsert(totalMap, xk, prev + abs(yv))
+                        } else ();
+                        cellSet(ti, cellGet(ti) + 1)
+                    }
+                } else ();
+
+                let basePos = strMapNew();
+                let gi = cellNew(0);
+                while (cellGet(gi) < ng) {
+                    let gRows = sortRowsByX(vecGetOr(buckets, cellGet(gi), vecNew()), xNum);
+                    let m = vecLen(gRows);
+                    let upper = vecNew();
+                    let lower = vecNew();
+                    let firstRow = cellNew(0 - 1);
+                    let i = cellNew(0);
+                    while (cellGet(i) < m) {
+                        let r = vecGetOr(gRows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
+                        let yRaw = match yNum { Some(ya) -> arrayGet(ya, r), None -> nanVal() };
+                        if (isFinite(ux) && isFinite(yRaw)) {
+                            if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
+                            let denom = if (isFill100) {
+                                let t = match strMapGet(totalMap, xk) { Some(v) -> v, None -> 1.0 };
+                                if (t > 1.0e-12) t else 1.0
+                            } else 1.0;
+                            let yv = yRaw / denom;
+                            let y0 = match strMapGet(basePos, xk) { Some(p) -> p, None -> 0.0 };
+                            let y1 = y0 + yv;
+                            strMapInsert(basePos, xk, y1);
+                            let uLo = mapToUnit(yScale, y0, "");
+                            let uHi = mapToUnit(yScale, y1, "");
+                            if (isFinite(uLo) && isFinite(uHi)) {
+                                vecPush(upper, toPixel(flip, px, py, pw, ph, ux, uHi));
+                                vecPush(lower, toPixel(flip, px, py, pw, ph, ux, uLo))
+                            } else ()
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    };
+                    if (vecLen(upper) >= 2 && cellGet(firstRow) >= 0) {
+                        let fr = cellGet(firstRow);
+                        let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), fpal, layer.style.alpha);
+                        let poly = vecNew();
+                        let k = cellNew(0);
+                        while (cellGet(k) < vecLen(upper)) {
+                            vecPush(poly, vecGetOr(upper, cellGet(k), Pt(0.0, 0.0)));
+                            cellSet(k, cellGet(k) + 1)
+                        };
+                        let j = cellNew(vecLen(lower) - 1);
+                        while (cellGet(j) >= 0) {
+                            vecPush(poly, vecGetOr(lower, cellGet(j), Pt(0.0, 0.0)));
+                            cellSet(j, cellGet(j) - 1)
+                        };
+                        scenePolygon(scene, poly, withAlpha(col, layer.style.alpha * 0.65), transparent(), 0.0);
+                        scenePolyline(scene, upper, col, layer.style.lineWidth * 0.85, layer.style.lineStyle)
+                    } else ();
+                    cellSet(gi, cellGet(gi) + 1)
+                }
+            } else {
+                let u0 = mapToUnit(yScale, 0.0, "");
+                let uBase = if (!isFinite(u0)) 0.0 else if (u0 < 0.0) 0.0 else if (u0 > 1.0) 1.0 else u0;
+                let gi = cellNew(0);
+                while (cellGet(gi) < ng) {
+                    let gRows = sortRowsByX(vecGetOr(buckets, cellGet(gi), vecNew()), xNum);
+                    let m = vecLen(gRows);
+                    let topPts = cellNew(vecNew());
+                    let firstX = cellNew(nanVal());
+                    let lastX = cellNew(nanVal());
+                    let firstRow = cellNew(0 - 1);
+                    let flushArea = () -> {
+                        if (vecLen(cellGet(topPts)) >= 2 && cellGet(firstRow) >= 0) {
+                            let fr = cellGet(firstRow);
+                            let lineCol = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
+                            let fillCol = withAlpha(lineCol, layer.style.alpha * 0.28);
+                            let poly = vecNew();
+                            let k = cellNew(0);
+                            while (cellGet(k) < vecLen(cellGet(topPts))) {
+                                vecPush(poly, vecGetOr(cellGet(topPts), cellGet(k), Pt(0.0, 0.0)));
+                                cellSet(k, cellGet(k) + 1)
+                            };
+                            vecPush(poly, toPixel(flip, px, py, pw, ph, cellGet(lastX), uBase));
+                            vecPush(poly, toPixel(flip, px, py, pw, ph, cellGet(firstX), uBase));
+                            scenePolygon(scene, poly, fillCol, transparent(), 0.0);
+                            scenePolyline(scene, cellGet(topPts), lineCol, layer.style.lineWidth, layer.style.lineStyle)
+                        } else ()
+                    };
+                    let i = cellNew(0);
+                    while (cellGet(i) < m) {
+                        let r = vecGetOr(gRows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let uy = getUY(r);
+                        if (isFinite(ux) && isFinite(uy)) {
+                            if (vecLen(cellGet(topPts)) == 0) { cellSet(firstRow, r); cellSet(firstX, ux) } else ();
+                            cellSet(lastX, ux);
+                            vecPush(cellGet(topPts), toPixel(flip, px, py, pw, ph, ux, uy))
+                        } else {
+                            flushArea();
+                            cellSet(topPts, vecNew())
+                        };
+                        cellSet(i, cellGet(i) + 1)
+                    };
+                    flushArea();
+                    cellSet(gi, cellGet(gi) + 1)
+                }
+            }
+        },
+
+        GeomRibbon -> {
+            match (yMinNum, yMaxNum) {
+                (Some(loArr), Some(hiArr)) -> {
+                    let (_, buckets) = partitionRowsByGroup(rows, gStr);
+                    let ng = vecLen(buckets);
+                    let gi = cellNew(0);
+                    while (cellGet(gi) < ng) {
+                        let gRows = sortRowsByX(vecGetOr(buckets, cellGet(gi), vecNew()), xNum);
+                        let m = vecLen(gRows);
+                        let upper = cellNew(vecNew());
+                        let lower = cellNew(vecNew());
+                        let firstRow = cellNew(0 - 1);
+                        let flushRibbon = () -> {
+                            if (vecLen(cellGet(upper)) >= 2 && cellGet(firstRow) >= 0) {
+                                let fr = cellGet(firstRow);
+                                let baseCol = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), fpal, layer.style.alpha);
+                                let poly = vecNew();
+                                let k = cellNew(0);
+                                while (cellGet(k) < vecLen(cellGet(upper))) {
+                                    vecPush(poly, vecGetOr(cellGet(upper), cellGet(k), Pt(0.0, 0.0)));
+                                    cellSet(k, cellGet(k) + 1)
+                                };
+                                let j = cellNew(vecLen(cellGet(lower)) - 1);
+                                while (cellGet(j) >= 0) {
+                                    vecPush(poly, vecGetOr(cellGet(lower), cellGet(j), Pt(0.0, 0.0)));
+                                    cellSet(j, cellGet(j) - 1)
+                                };
+                                scenePolygon(scene, poly, withAlpha(baseCol, layer.style.alpha * 0.35), transparent(), 0.0)
+                            } else ()
+                        };
+                        let i = cellNew(0);
+                        while (cellGet(i) < m) {
+                            let r = vecGetOr(gRows, cellGet(i), 0);
+                            let ux = getUX(r);
+                            let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
+                            let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                            if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
+                                if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
+                                vecPush(cellGet(upper), toPixel(flip, px, py, pw, ph, ux, uHi));
+                                vecPush(cellGet(lower), toPixel(flip, px, py, pw, ph, ux, uLo))
+                            } else {
+                                flushRibbon();
+                                cellSet(upper, vecNew());
+                                cellSet(lower, vecNew())
+                            };
+                            cellSet(i, cellGet(i) + 1)
+                        };
+                        flushRibbon();
+                        cellSet(gi, cellGet(gi) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomCol -> {
+            let slotW = continuousSlotWidth(xScale, xNum, rows, n);
+            let barTotalW = slotW * layer.style.barWidth;
+            let fillGuide = match guides.fillGuide {
+                ColorGuideNone -> guides.colorGuide,
+                g -> g,
+            };
+            let grpStr = match fStr { Some(_) -> fStr, None -> cStr };
+            match layer.style.position {
+                PosStack -> {
+                    let posBase = strMapNew();
+                    let negBase = strMapNew();
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> nanVal() };
+                        if (isFinite(ux) && isFinite(yv)) {
+                            let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
+                            let (y0, y1) = if (yv >= 0.0) {
+                                let p = match strMapGet(posBase, xk) { Some(v) -> v, None -> 0.0 };
+                                strMapInsert(posBase, xk, p + yv);
+                                (p, p + yv)
+                            } else {
+                                let p = match strMapGet(negBase, xk) { Some(v) -> v, None -> 0.0 };
+                                strMapInsert(negBase, xk, p + yv);
+                                (p, p + yv)
+                            };
+                            let u0 = mapToUnit(yScale, y0, "");
+                            let u1 = mapToUnit(yScale, y1, "");
+                            if (isFinite(u0) && isFinite(u1)) {
+                                let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux - barTotalW * 0.5, u1);
+                                let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux + barTotalW * 0.5, u0);
+                                let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, fpal, layer.style.alpha);
+                                sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by, abs(bx - ax), abs(by - ay), 1.5, col, spec.theme.bg, 0.7)
+                            } else ()
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                PosFill -> {
+                    let totals = strMapNew();
+                    let ti = cellNew(0);
+                    while (cellGet(ti) < n) {
+                        let r = vecGetOr(rows, cellGet(ti), 0);
+                        let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
+                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> 0.0 };
+                        if (isFinite(yv)) {
+                            let p = match strMapGet(totals, xk) { Some(v) -> v, None -> 0.0 };
+                            strMapInsert(totals, xk, p + abs(yv))
+                        } else ();
+                        cellSet(ti, cellGet(ti) + 1)
+                    };
+                    let baseMap = strMapNew();
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> nanVal() };
+                        if (isFinite(ux) && isFinite(yv)) {
+                            let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
+                            let tot = match strMapGet(totals, xk) { Some(v) -> if (v > 1.0e-12) v else 1.0, None -> 1.0 };
+                            let frac = abs(yv) / tot;
+                            let y0 = match strMapGet(baseMap, xk) { Some(v) -> v, None -> 0.0 };
+                            let y1 = y0 + frac;
+                            strMapInsert(baseMap, xk, y1);
+                            let u0 = mapToUnit(yScale, y0, "");
+                            let u1 = mapToUnit(yScale, y1, "");
+                            if (isFinite(u0) && isFinite(u1)) {
+                                let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux - barTotalW * 0.5, u1);
+                                let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux + barTotalW * 0.5, u0);
+                                let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, fpal, layer.style.alpha);
+                                sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by, abs(bx - ax), abs(by - ay), 1.0, col, spec.theme.bg, 0.7)
+                            } else ()
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> {
+                    let u0 = mapToUnit(yScale, 0.0, "");
+                    let uBase = if (!isFinite(u0)) 0.0 else if (u0 < 0.0) 0.0 else if (u0 > 1.0) 1.0 else u0;
+                    let dodgeGroups = match fillGuide {
+                        ColorGuideDiscrete { colName: _, title: _, items, palette: _ } ->
+                            match layer.style.position { PosDodge -> items, _ -> vecNew() },
+                        _ -> vecNew(),
+                    };
+                    let nDodge = if (vecLen(dodgeGroups) > 1) vecLen(dodgeGroups) else 1;
+                    let singleBarW = barTotalW / intToFloat(nDodge);
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let uy = getUY(r);
+                        if (isFinite(ux) && isFinite(uy)) {
+                            let dIdx = if (nDodge > 1) {
+                                match grpStr {
+                                    Some(fa) -> {
+                                        let k = indexOfString(dodgeGroups, arrayGet(fa, r));
+                                        if (k < 0) 0 else k
+                                    },
+                                    None -> 0,
+                                }
+                            } else 0;
+                            let ux0 = ux - barTotalW * 0.5 + intToFloat(dIdx) * singleBarW;
+                            let ux1 = ux0 + singleBarW * 0.94;
+                            let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux0, uy);
+                            let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux1, uBase);
+                            let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, fpal, layer.style.alpha);
+                            sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by, abs(bx - ax), abs(by - ay), 2.0, col, transparent(), 0.0)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomBar -> {
+            // True StatCount bar chart: counts rows per (x, fill) category!
+            let xCats = match xScale {
+                ScaleDisc { cats } -> cats,
+                _ -> match xStr { Some(xa) -> distinctStringsIndexed(xa, rows), None -> vecNew() },
+            };
+            let grpStr = match fStr { Some(_) -> fStr, None -> cStr };
+            let fillGuide = match guides.fillGuide { ColorGuideNone -> guides.colorGuide, g -> g };
+            let fCats = match fillGuide {
+                ColorGuideDiscrete { colName: _, title: _, items, palette: _ } -> items,
+                _ -> { let v = vecNew(); vecPush(v, "__all__"); v },
+            };
+            let nf = vecLen(fCats);
+            let counts = strMapNew();
+            let xTotals = strMapNew();
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let r = vecGetOr(rows, cellGet(i), 0);
+                let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "__all__" };
+                let fk = match grpStr { Some(fa) -> arrayGet(fa, r), None -> "__all__" };
+                let key = xk + "\t" + fk;
+                strMapInsert(counts, key, (match strMapGet(counts, key) { Some(v) -> v, None -> 0.0 }) + 1.0);
+                strMapInsert(xTotals, xk, (match strMapGet(xTotals, xk) { Some(v) -> v, None -> 0.0 }) + 1.0);
+                cellSet(i, cellGet(i) + 1)
+            };
+            let nc = vecLen(xCats);
+            let slotW = 1.0 / intToFloat(if (nc < 1) 1 else nc);
+            let barTotalW = slotW * layer.style.barWidth;
+            let isDodge = match layer.style.position { PosDodge -> nf > 1, _ -> false };
+            let isFill100 = match layer.style.position { PosFill -> true, _ -> false };
+            let ci = cellNew(0);
+            while (cellGet(ci) < nc) {
+                let xc = vecGetOr(xCats, cellGet(ci), "");
+                let ux = mapToUnit(xScale, nanVal(), xc);
+                let tot = match strMapGet(xTotals, xc) { Some(v) -> if (v > 0.0) v else 1.0, None -> 1.0 };
+                let acc = cellNew(0.0);
+                let fi = cellNew(0);
+                while (cellGet(fi) < nf) {
+                    let fc = vecGetOr(fCats, cellGet(fi), "");
+                    let cVal = match strMapGet(counts, xc + "\t" + fc) { Some(v) -> v, None -> 0.0 };
+                    if (cVal > 0.0) {
+                        let col = match layer.style.fill {
+                            Some(c) -> withAlpha(c, layer.style.alpha),
+                            None -> match fillGuide {
+                                ColorGuideDiscrete { colName: _, title: _, items: _, palette } ->
+                                    withAlpha(pickDiscreteColorNamed(palette, fc, cellGet(fi)), layer.style.alpha),
+                                _ -> withAlpha(pickDiscreteColorNamed(fpal, "", layerIdx + cellGet(fi)), layer.style.alpha),
+                            },
+                        };
+                        let (ux0, ux1, y0, y1) = if (isDodge) {
+                            let sw = barTotalW / intToFloat(nf);
+                            let a0 = ux - barTotalW * 0.5 + intToFloat(cellGet(fi)) * sw;
+                            (a0, a0 + sw * 0.94, 0.0, cVal)
+                        } else {
+                            let v = if (isFill100) cVal / tot else cVal;
+                            let yBase = cellGet(acc);
+                            cellSet(acc, yBase + v);
+                            (ux - barTotalW * 0.5, ux + barTotalW * 0.5, yBase, yBase + v)
+                        };
+                        let u0 = mapToUnit(yScale, y0, "");
+                        let u1 = mapToUnit(yScale, y1, "");
+                        if (isFinite(ux) && isFinite(u0) && isFinite(u1)) {
+                            let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux0, u1);
+                            let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux1, u0);
+                            sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by, abs(bx - ax), abs(by - ay), 1.5, col, spec.theme.bg, 0.7)
+                        } else ()
+                    } else ();
+                    cellSet(fi, cellGet(fi) + 1)
+                };
+                cellSet(ci, cellGet(ci) + 1)
+            }
+        },
+
+        GeomHist -> {
+            match xNum {
+                None -> (),
+                Some(arr) -> {
+                    // Shared [lo, hi] across all groups
+                    let hasB = cellNew(false);
+                    let gLo = cellNew(0.0);
+                    let gHi = cellNew(0.0);
+                    let i0 = cellNew(0);
+                    while (cellGet(i0) < n) {
+                        let v = arrayGet(arr, vecGetOr(rows, cellGet(i0), 0));
+                        if (isFinite(v)) {
+                            if (!cellGet(hasB)) { cellSet(gLo, v); cellSet(gHi, v); cellSet(hasB, true) }
+                            else {
+                                if (v < cellGet(gLo)) cellSet(gLo, v) else ();
+                                if (v > cellGet(gHi)) cellSet(gHi, v) else ()
+                            }
+                        } else ();
+                        cellSet(i0, cellGet(i0) + 1)
+                    };
+                    if (cellGet(hasB)) {
+                        let (_, buckets) = partitionRowsByGroup(rows, gStr);
+                        let ng = vecLen(buckets);
+                        let numBins = if (layer.style.bins < 1) 1 else layer.style.bins;
+                        let isStack = match layer.style.position { PosStack -> ng > 1, _ -> false };
+                        let isDodge = match layer.style.position { PosDodge -> ng > 1, _ -> false };
+                        let stackBase = arrayNew(numBins, 0.0);
+                        let gi = cellNew(0);
+                        while (cellGet(gi) < ng) {
+                            let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
+                            let m = vecLen(gRows);
+                            let sub = arrayNew(if (m > 0) m else 1, nanVal());
+                            let k = cellNew(0);
+                            while (cellGet(k) < m) {
+                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
+                                cellSet(k, cellGet(k) + 1)
+                            };
+                            let bins = computeHistogramBounds(sub, m, numBins, layer.style.histDensity, Some(cellGet(gLo)), Some(cellGet(gHi)));
+                            let fr = if (m > 0) vecGetOr(gRows, 0, 0) else 0;
+                            let baseAlpha = if (ng > 1 && !isStack && !isDodge) layer.style.alpha * 0.55 else layer.style.alpha * 0.85;
+                            let baseCol = if (m > 0) {
+                                resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), fpal, baseAlpha)
+                            } else withAlpha(pickDiscreteColorNamed(fpal, "", layerIdx + cellGet(gi)), baseAlpha);
+
+                            let bi = cellNew(0);
+                            while (cellGet(bi) < vecLen(bins)) {
+                                let b = vecGetOr(bins, cellGet(bi), MkHistBin { x0: 0.0, x1: 0.0, count: 0.0 });
+                                if (b.count > 0.0) {
+                                    let ux0Raw = mapToUnit(xScale, b.x0, "");
+                                    let ux1Raw = mapToUnit(xScale, b.x1, "");
+                                    let (ux0, ux1) = if (isDodge) {
+                                        let bw = (ux1Raw - ux0Raw) / intToFloat(ng);
+                                        let s0 = ux0Raw + intToFloat(cellGet(gi)) * bw;
+                                        (s0, s0 + bw)
+                                    } else (ux0Raw, ux1Raw);
+                                    let y0 = if (isStack) arrayGet(stackBase, cellGet(bi)) else 0.0;
+                                    let y1 = y0 + b.count;
+                                    if (isStack) arraySet(stackBase, cellGet(bi), y1) else ();
+                                    let uy0 = mapToUnit(yScale, y0, "");
+                                    let uy1 = mapToUnit(yScale, y1, "");
+                                    if (isFinite(ux0) && isFinite(ux1) && isFinite(uy0) && isFinite(uy1)) {
+                                        let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux0, uy1);
+                                        let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux1, uy0);
+                                        let rw = abs(bx - ax);
+                                        sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by,
+                                            if (rw > 1.5) rw - 0.8 else rw, abs(by - ay), 1.0, baseCol, spec.theme.bg, 0.8)
+                                    } else ()
+                                } else ();
+                                cellSet(bi, cellGet(bi) + 1)
+                            };
+                            cellSet(gi, cellGet(gi) + 1)
+                        }
+                    } else ()
+                },
+            }
+        },
+
+        GeomBoxplot -> {
+            match yNum {
+                None -> (),
+                Some(yArr) -> {
+                    let xCats = match xScale {
+                        ScaleDisc { cats: cs } -> cs,
+                        _ -> { let v = vecNew(); vecPush(v, "all"); v },
+                    };
+                    let nc = vecLen(xCats);
+                    let grpStr = match fStr { Some(_) -> fStr, None -> cStr };
+                    let fillGuide = match guides.fillGuide { ColorGuideNone -> guides.colorGuide, g -> g };
+                    // Dodge sub-groups if fill/color differs from x
+                    let sameAsX = match (effAes.x, effAes.fill, effAes.color) {
+                        (Some(xn), Some(fn_), _) -> xn == fn_,
+                        (Some(xn), None, Some(cn)) -> xn == cn,
+                        _ -> true,
+                    };
+                    let subCats = if (!sameAsX) {
+                        match fillGuide {
+                            ColorGuideDiscrete { colName: _, title: _, items, palette: _ } -> items,
+                            _ -> { let v = vecNew(); vecPush(v, "__all__"); v },
+                        }
+                    } else { let v = vecNew(); vecPush(v, "__all__"); v };
+                    let nSub = vecLen(subCats);
+                    let slotW = 1.0 / intToFloat(if (nc < 1) 1 else nc);
+                    let subSlotW = (slotW * 0.72) / intToFloat(if (nSub < 1) 1 else nSub);
+                    let boxHalfU = subSlotW * 0.42;
+
+                    let ci = cellNew(0);
+                    while (cellGet(ci) < nc) {
+                        let cat = vecGetOr(xCats, cellGet(ci), "");
+                        let si = cellNew(0);
+                        while (cellGet(si) < nSub) {
+                            let subName = vecGetOr(subCats, cellGet(si), "");
+                            let vals = vecNew();
+                            let firstRow = cellNew(0 - 1);
+                            let i = cellNew(0);
+                            while (cellGet(i) < n) {
+                                let r = vecGetOr(rows, cellGet(i), 0);
+                                let inCat = match xStr { Some(xa) -> arrayGet(xa, r) == cat, None -> true };
+                                let inSub = if (sameAsX || nSub <= 1) true
+                                    else match grpStr { Some(ga) -> arrayGet(ga, r) == subName, None -> true };
+                                if (inCat && inSub) {
+                                    if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
+                                    vecPush(vals, arrayGet(yArr, r))
+                                } else ();
+                                cellSet(i, cellGet(i) + 1)
+                            };
+                            let m = vecLen(vals);
+                            if (m > 0 && cellGet(firstRow) >= 0) {
+                                let arr = arrayNew(m, nanVal());
+                                let k = cellNew(0);
+                                while (cellGet(k) < m) {
+                                    arraySet(arr, cellGet(k), vecGetOr(vals, cellGet(k), nanVal()));
+                                    cellSet(k, cellGet(k) + 1)
+                                };
+                                let bs = computeBoxplot(arr, m);
+                                if (bs.valid) {
+                                    let baseUx = (intToFloat(cellGet(ci)) + 0.5) / intToFloat(nc);
+                                    let ux = if (nSub > 1) {
+                                        baseUx - slotW * 0.36 + (intToFloat(cellGet(si)) + 0.5) * subSlotW
+                                    } else baseUx;
+                                    let uWLo = mapToUnit(yScale, bs.whiskerLo, "");
+                                    let uQ25 = mapToUnit(yScale, bs.q25, "");
+                                    let uMed = mapToUnit(yScale, bs.median, "");
+                                    let uQ75 = mapToUnit(yScale, bs.q75, "");
+                                    let uWHi = mapToUnit(yScale, bs.whiskerHi, "");
+                                    let fr = cellGet(firstRow);
+                                    let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, fr, cellGet(ci) + cellGet(si), fpal, 1.0);
+                                    let strokeC = withAlpha(col, 1.0);
+                                    let fillC = withAlpha(col, 0.35);
+                                    let Pt(wx1, wy1) = toPixel(flip, px, py, pw, ph, ux, uWLo);
+                                    let Pt(wx2, wy2) = toPixel(flip, px, py, pw, ph, ux, uQ25);
+                                    sceneLine(scene, wx1, wy1, wx2, wy2, strokeC, 1.5, LineSolid);
+                                    let Pt(wx3, wy3) = toPixel(flip, px, py, pw, ph, ux, uQ75);
+                                    let Pt(wx4, wy4) = toPixel(flip, px, py, pw, ph, ux, uWHi);
+                                    sceneLine(scene, wx3, wy3, wx4, wy4, strokeC, 1.5, LineSolid);
+                                    let capH = boxHalfU * 0.5;
+                                    let Pt(cl1, cy1) = toPixel(flip, px, py, pw, ph, ux - capH, uWLo);
+                                    let Pt(cl2, cy2) = toPixel(flip, px, py, pw, ph, ux + capH, uWLo);
+                                    sceneLine(scene, cl1, cy1, cl2, cy2, strokeC, 1.5, LineSolid);
+                                    let Pt(ch1, chy1) = toPixel(flip, px, py, pw, ph, ux - capH, uWHi);
+                                    let Pt(ch2, chy2) = toPixel(flip, px, py, pw, ph, ux + capH, uWHi);
+                                    sceneLine(scene, ch1, chy1, ch2, chy2, strokeC, 1.5, LineSolid);
+                                    let Pt(ba, bb) = toPixel(flip, px, py, pw, ph, ux - boxHalfU, uQ75);
+                                    let Pt(bc, bd) = toPixel(flip, px, py, pw, ph, ux + boxHalfU, uQ25);
+                                    sceneRect(scene, if (ba < bc) ba else bc, if (bb < bd) bb else bd, abs(bc - ba), abs(bd - bb), 2.0, fillC, strokeC, 1.6);
+                                    let Pt(ml1, my1) = toPixel(flip, px, py, pw, ph, ux - boxHalfU, uMed);
+                                    let Pt(ml2, my2) = toPixel(flip, px, py, pw, ph, ux + boxHalfU, uMed);
+                                    sceneLine(scene, ml1, my1, ml2, my2, strokeC, 2.5, LineSolid);
+                                    drawOutliersVec(scene, flip, px, py, pw, ph, ux, yScale, bs.outliers, strokeC)
+                                } else ()
+                            } else ();
+                            cellSet(si, cellGet(si) + 1)
+                        };
+                        cellSet(ci, cellGet(ci) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomViolin -> {
+            match yNum {
+                None -> (),
+                Some(yArr) -> {
+                    let xCats = match xScale {
+                        ScaleDisc { cats: cs } -> cs,
+                        _ -> { let v = vecNew(); vecPush(v, "all"); v },
+                    };
+                    let nc = vecLen(xCats);
+                    let maxHalfU = (0.5 / intToFloat(if (nc < 1) 1 else nc)) * 0.78;
+                    let ci = cellNew(0);
+                    while (cellGet(ci) < nc) {
+                        let cat = vecGetOr(xCats, cellGet(ci), "");
+                        let vals = vecNew();
+                        let firstRow = cellNew(0 - 1);
+                        let i = cellNew(0);
+                        while (cellGet(i) < n) {
+                            let r = vecGetOr(rows, cellGet(i), 0);
+                            let inCat = match xStr { Some(xa) -> arrayGet(xa, r) == cat, None -> true };
+                            if (inCat) {
+                                if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
+                                vecPush(vals, arrayGet(yArr, r))
+                            } else ();
+                            cellSet(i, cellGet(i) + 1)
+                        };
+                        let m = vecLen(vals);
+                        if (m >= 2 && cellGet(firstRow) >= 0) {
+                            let arr = arrayNew(m, nanVal());
+                            let k = cellNew(0);
+                            while (cellGet(k) < m) {
+                                arraySet(arr, cellGet(k), vecGetOr(vals, cellGet(k), nanVal()));
+                                cellSet(k, cellGet(k) + 1)
+                            };
+                            let kde = computeKdeEx(arr, m, 44, layer.style.bwAdjust, true);
+                            let maxD = cellNew(0.0);
+                            let kd = cellNew(0);
+                            while (cellGet(kd) < vecLen(kde)) {
+                                let d = vecGetOr(kde, cellGet(kd), MkDensityPt { x: 0.0, density: 0.0 }).density;
+                                if (d > cellGet(maxD)) cellSet(maxD, d) else ();
+                                cellSet(kd, cellGet(kd) + 1)
+                            };
+                            if (cellGet(maxD) > 1.0e-12) {
+                                let ux = (intToFloat(cellGet(ci)) + 0.5) / intToFloat(nc);
+                                let poly = vecNew();
+                                let a = cellNew(0);
+                                while (cellGet(a) < vecLen(kde)) {
+                                    let pt = vecGetOr(kde, cellGet(a), MkDensityPt { x: 0.0, density: 0.0 });
+                                    let uy = mapToUnit(yScale, pt.x, "");
+                                    if (isFinite(uy)) {
+                                        let du = (pt.density / cellGet(maxD)) * maxHalfU;
+                                        vecPush(poly, toPixel(flip, px, py, pw, ph, ux + du, uy))
+                                    } else ();
+                                    cellSet(a, cellGet(a) + 1)
+                                };
+                                let b = cellNew(vecLen(kde) - 1);
+                                while (cellGet(b) >= 0) {
+                                    let pt = vecGetOr(kde, cellGet(b), MkDensityPt { x: 0.0, density: 0.0 });
+                                    let uy = mapToUnit(yScale, pt.x, "");
+                                    if (isFinite(uy)) {
+                                        let du = (pt.density / cellGet(maxD)) * maxHalfU;
+                                        vecPush(poly, toPixel(flip, px, py, pw, ph, ux - du, uy))
+                                    } else ();
+                                    cellSet(b, cellGet(b) - 1)
+                                };
+                                let fr = cellGet(firstRow);
+                                let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, fr, cellGet(ci), fpal, 1.0);
+                                scenePolygon(scene, poly, withAlpha(col, layer.style.alpha * 0.42), withAlpha(col, 0.95), 1.4);
+                                // Inner IQR bar & median dot
+                                let (sorted, sm) = collectSortedFinite(arr, m);
+                                if (sm > 0) {
+                                    let uQ25 = mapToUnit(yScale, sortedQuantile(sorted, sm, 0.25), "");
+                                    let uMed = mapToUnit(yScale, sortedQuantile(sorted, sm, 0.50), "");
+                                    let uQ75 = mapToUnit(yScale, sortedQuantile(sorted, sm, 0.75), "");
+                                    let Pt(qx1, qy1) = toPixel(flip, px, py, pw, ph, ux, uQ25);
+                                    let Pt(qx2, qy2) = toPixel(flip, px, py, pw, ph, ux, uQ75);
+                                    sceneLine(scene, qx1, qy1, qx2, qy2, withAlpha(col, 0.95), 3.0, LineSolid);
+                                    let Pt(mx, my) = toPixel(flip, px, py, pw, ph, ux, uMed);
+                                    sceneCircle(scene, mx, my, 2.8, spec.theme.bg, withAlpha(col, 1.0), 1.4)
+                                } else ()
+                            } else ()
+                        } else ();
+                        cellSet(ci, cellGet(ci) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomDensity -> {
+            match xNum {
+                None -> (),
+                Some(arr) -> {
+                    let (_, buckets) = partitionRowsByGroup(rows, gStr);
+                    let ng = vecLen(buckets);
+                    let u0 = mapToUnit(yScale, 0.0, "");
+                    let uBase = if (!isFinite(u0)) 0.0 else if (u0 < 0.0) 0.0 else if (u0 > 1.0) 1.0 else u0;
+                    let gi = cellNew(0);
+                    while (cellGet(gi) < ng) {
+                        let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
+                        let m = vecLen(gRows);
+                        if (m >= 2) {
+                            let sub = arrayNew(m, nanVal());
+                            let k = cellNew(0);
+                            while (cellGet(k) < m) {
+                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
+                                cellSet(k, cellGet(k) + 1)
+                            };
+                            let kde = computeKde(sub, m, 64, layer.style.bwAdjust);
+                            let linePts = vecNew();
+                            let firstU = cellNew(nanVal());
+                            let lastU = cellNew(nanVal());
+                            let k2 = cellNew(0);
+                            while (cellGet(k2) < vecLen(kde)) {
+                                let pt = vecGetOr(kde, cellGet(k2), MkDensityPt { x: 0.0, density: 0.0 });
+                                let ux = mapToUnit(xScale, pt.x, "");
+                                let uy = mapToUnit(yScale, pt.density, "");
+                                if (isFinite(ux) && isFinite(uy)) {
+                                    if (isNan(cellGet(firstU))) cellSet(firstU, ux) else ();
+                                    cellSet(lastU, ux);
+                                    vecPush(linePts, toPixel(flip, px, py, pw, ph, ux, uy))
+                                } else ();
+                                cellSet(k2, cellGet(k2) + 1)
+                            };
+                            if (vecLen(linePts) >= 2) {
+                                let fr = vecGetOr(gRows, 0, 0);
+                                let lineCol = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
+                                let fillCol = withAlpha(lineCol, layer.style.alpha * 0.28);
+                                let poly = vecNew();
+                                let p = cellNew(0);
+                                while (cellGet(p) < vecLen(linePts)) {
+                                    vecPush(poly, vecGetOr(linePts, cellGet(p), Pt(0.0, 0.0)));
+                                    cellSet(p, cellGet(p) + 1)
+                                };
+                                vecPush(poly, toPixel(flip, px, py, pw, ph, cellGet(lastU), uBase));
+                                vecPush(poly, toPixel(flip, px, py, pw, ph, cellGet(firstU), uBase));
+                                scenePolygon(scene, poly, fillCol, transparent(), 0.0);
+                                scenePolyline(scene, linePts, lineCol, layer.style.lineWidth, layer.style.lineStyle)
+                            } else ()
+                        } else ();
+                        cellSet(gi, cellGet(gi) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomEcdf -> {
+            match xNum {
+                None -> (),
+                Some(arr) -> {
+                    let (_, buckets) = partitionRowsByGroup(rows, gStr);
+                    let ng = vecLen(buckets);
+                    let gi = cellNew(0);
+                    while (cellGet(gi) < ng) {
+                        let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
+                        let m = vecLen(gRows);
+                        if (m > 0) {
+                            let sub = arrayNew(m, nanVal());
+                            let k = cellNew(0);
+                            while (cellGet(k) < m) {
+                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
+                                cellSet(k, cellGet(k) + 1)
+                            };
+                            let pts = computeEcdf(sub, m);
+                            let poly = vecNew();
+                            let prevY = cellNew(mapToUnit(yScale, 0.0, ""));
+                            let k2 = cellNew(0);
+                            while (cellGet(k2) < vecLen(pts)) {
+                                let ep = vecGetOr(pts, cellGet(k2), MkEcdfPt { x: 0.0, cdf: 0.0 });
+                                let ux = mapToUnit(xScale, ep.x, "");
+                                let uy = mapToUnit(yScale, ep.cdf, "");
+                                if (isFinite(ux) && isFinite(uy)) {
+                                    if (isFinite(cellGet(prevY))) {
+                                        vecPush(poly, toPixel(flip, px, py, pw, ph, ux, cellGet(prevY)))
+                                    } else ();
+                                    vecPush(poly, toPixel(flip, px, py, pw, ph, ux, uy));
+                                    cellSet(prevY, uy)
+                                } else ();
+                                cellSet(k2, cellGet(k2) + 1)
+                            };
+                            if (vecLen(poly) >= 2) {
+                                let fr = vecGetOr(gRows, 0, 0);
+                                let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
+                                let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                                scenePolyline(scene, poly, col, layer.style.lineWidth, ls)
+                            } else ()
+                        } else ();
+                        cellSet(gi, cellGet(gi) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomRug -> {
+            let tickLen = 7.0;
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let r = vecGetOr(rows, cellGet(i), 0);
+                let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha * 0.65);
+                let ux = getUX(r);
+                if (isFinite(ux)) {
+                    let Pt(rx, ry) = toPixel(flip, px, py, pw, ph, ux, 0.0);
+                    if (!flip) sceneLine(scene, rx, py + ph - tickLen, rx, py + ph, col, 1.0, LineSolid)
+                    else sceneLine(scene, px, ry, px + tickLen, ry, col, 1.0, LineSolid)
+                } else ();
+                let uy = getUY(r);
+                if (isFinite(uy)) {
+                    let Pt(rx2, ry2) = toPixel(flip, px, py, pw, ph, 0.0, uy);
+                    if (!flip) sceneLine(scene, px, ry2, px + tickLen, ry2, col, 1.0, LineSolid)
+                    else sceneLine(scene, rx2, py + ph - tickLen, rx2, py + ph, col, 1.0, LineSolid)
+                } else ();
+                cellSet(i, cellGet(i) + 1)
+            }
+        },
+
+        GeomQq -> {
+            let sampleArrOpt = match yNum { Some(_) -> yNum, None -> xNum };
+            match sampleArrOpt {
+                None -> (),
+                Some(arr) -> {
+                    let (_, buckets) = partitionRowsByGroup(rows, gStr);
+                    let ng = vecLen(buckets);
+                    let gi = cellNew(0);
+                    while (cellGet(gi) < ng) {
+                        let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
+                        let m = vecLen(gRows);
+                        if (m >= 2) {
+                            let sub = arrayNew(m, nanVal());
+                            let k = cellNew(0);
+                            while (cellGet(k) < m) {
+                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
+                                cellSet(k, cellGet(k) + 1)
+                            };
+                            let qqs = computeQq(sub, m);
+                            let fr = vecGetOr(gRows, 0, 0);
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
+                            // Reference line through (q25, sample_q25) and (q75, sample_q75)
+                            let (sorted, sm) = collectSortedFinite(sub, m);
+                            if (sm >= 2) {
+                                let sq25 = sortedQuantile(sorted, sm, 0.25);
+                                let sq75 = sortedQuantile(sorted, sm, 0.75);
+                                let tq25 = -0.67448975;
+                                let tq75 = 0.67448975;
+                                let slope = (sq75 - sq25) / (tq75 - tq25);
+                                let inter = sq25 - slope * tq25;
+                                let qFirst = vecGetOr(qqs, 0, MkQqPt { theoretical: -2.0, sample: 0.0 }).theoretical;
+                                let qLast = vecGetOr(qqs, vecLen(qqs) - 1, MkQqPt { theoretical: 2.0, sample: 0.0 }).theoretical;
+                                let uX1 = mapToUnit(xScale, qFirst, "");
+                                let uY1 = mapToUnit(yScale, inter + slope * qFirst, "");
+                                let uX2 = mapToUnit(xScale, qLast, "");
+                                let uY2 = mapToUnit(yScale, inter + slope * qLast, "");
+                                if (isFinite(uX1) && isFinite(uY1) && isFinite(uX2) && isFinite(uY2)) {
+                                    let Pt(p1x, p1y) = toPixel(flip, px, py, pw, ph, uX1, uY1);
+                                    let Pt(p2x, p2y) = toPixel(flip, px, py, pw, ph, uX2, uY2);
+                                    sceneLine(scene, p1x, p1y, p2x, p2y, withAlpha(col, 0.75), 1.4, LineDashed)
+                                } else ()
+                            } else ();
+                            let q = cellNew(0);
+                            while (cellGet(q) < vecLen(qqs)) {
+                                let pt = vecGetOr(qqs, cellGet(q), MkQqPt { theoretical: 0.0, sample: 0.0 });
+                                let ux = mapToUnit(xScale, pt.theoretical, "");
+                                let uy = mapToUnit(yScale, pt.sample, "");
+                                if (isFinite(ux) && isFinite(uy)) {
+                                    let Pt(cx, cy) = toPixel(flip, px, py, pw, ph, ux, uy);
+                                    sceneCircle(scene, cx, cy, layer.style.size * 0.85, col, transparent(), 0.0)
+                                } else ();
+                                cellSet(q, cellGet(q) + 1)
+                            }
+                        } else ();
+                        cellSet(gi, cellGet(gi) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomTile -> {
+            let duX = continuousSlotWidth(xScale, xNum, rows, 10) * 0.5;
+            let duY = continuousSlotWidth(yScale, yNum, rows, 10) * 0.5;
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let r = vecGetOr(rows, cellGet(i), 0);
+                let ux = getUX(r);
+                let uy = getUY(r);
+                if (isFinite(ux) && isFinite(uy)) {
+                    let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux - duX, uy + duY);
+                    let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux + duX, uy - duY);
+                    let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, fpal, layer.style.alpha);
+                    sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by, abs(bx - ax), abs(by - ay), 0.0, col, spec.theme.bg, 1.0)
+                } else ();
+                cellSet(i, cellGet(i) + 1)
+            }
+        },
+
+        GeomRect -> {
+            match (xMinNum, xMaxNum, yMinNum, yMaxNum) {
+                (Some(x0a), Some(x1a), Some(y0a), Some(y1a)) -> {
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux0 = mapToUnit(xScale, arrayGet(x0a, r), "");
+                        let ux1 = mapToUnit(xScale, arrayGet(x1a, r), "");
+                        let uy0 = mapToUnit(yScale, arrayGet(y0a, r), "");
+                        let uy1 = mapToUnit(yScale, arrayGet(y1a, r), "");
+                        if (isFinite(ux0) && isFinite(ux1) && isFinite(uy0) && isFinite(uy1)) {
+                            let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux0, uy1);
+                            let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux1, uy0);
+                            let col = resolveFill(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, fpal, layer.style.alpha);
+                            let st = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> transparent() };
+                            sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by, abs(bx - ax), abs(by - ay), 0.0, col, st, if (st.a > 0.01) layer.style.lineWidth else 0.0)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomErrorbar -> {
+            match (yMinNum, yMaxNum) {
+                (Some(loArr), Some(hiArr)) -> {
+                    let slotW = continuousSlotWidth(xScale, xNum, rows, n);
+                    let capU = slotW * 0.16;
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
+                        let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                        if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
+                            let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, ux, uLo);
+                            let Pt(x2, y2) = toPixel(flip, px, py, pw, ph, ux, uHi);
+                            sceneLine(scene, x1, y1, x2, y2, col, layer.style.lineWidth, layer.style.lineStyle);
+                            let Pt(la, lb) = toPixel(flip, px, py, pw, ph, ux - capU, uLo);
+                            let Pt(lc, ld) = toPixel(flip, px, py, pw, ph, ux + capU, uLo);
+                            sceneLine(scene, la, lb, lc, ld, col, layer.style.lineWidth, LineSolid);
+                            let Pt(ha, hb) = toPixel(flip, px, py, pw, ph, ux - capU, uHi);
+                            let Pt(hc, hd) = toPixel(flip, px, py, pw, ph, ux + capU, uHi);
+                            sceneLine(scene, ha, hb, hc, hd, col, layer.style.lineWidth, LineSolid)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomLinerange -> {
+            match (yMinNum, yMaxNum) {
+                (Some(loArr), Some(hiArr)) -> {
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
+                        let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                        if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
+                            let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, ux, uLo);
+                            let Pt(x2, y2) = toPixel(flip, px, py, pw, ph, ux, uHi);
+                            sceneLine(scene, x1, y1, x2, y2, col, layer.style.lineWidth, layer.style.lineStyle)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomPointrange -> {
+            match (yMinNum, yMaxNum) {
+                (Some(loArr), Some(hiArr)) -> {
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let uy = getUY(r);
+                        let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
+                        let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                        if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
+                            let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, ux, uLo);
+                            let Pt(x2, y2) = toPixel(flip, px, py, pw, ph, ux, uHi);
+                            sceneLine(scene, x1, y1, x2, y2, col, layer.style.lineWidth, LineSolid);
+                            if (isFinite(uy)) {
+                                let Pt(cx, cy) = toPixel(flip, px, py, pw, ph, ux, uy);
+                                let sh = resolveShape(layer.style, guides.shapeGuide, shStr, r);
+                                sceneMarker(scene, sh, cx, cy, layer.style.size * 1.15, col)
+                            } else ()
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomSegment -> {
+            match (xEndNum, yEndNum) {
+                (Some(xeArr), Some(yeArr)) -> {
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux1 = getUX(r);
+                        let uy1 = getUY(r);
+                        let ux2 = mapToUnit(xScale, arrayGet(xeArr, r), "");
+                        let uy2 = mapToUnit(yScale, arrayGet(yeArr, r), "");
+                        if (isFinite(ux1) && isFinite(uy1) && isFinite(ux2) && isFinite(uy2)) {
+                            let Pt(p1x, p1y) = toPixel(flip, px, py, pw, ph, ux1, uy1);
+                            let Pt(p2x, p2y) = toPixel(flip, px, py, pw, ph, ux2, uy2);
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
+                            let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, r);
+                            sceneLine(scene, p1x, p1y, p2x, p2y, col, layer.style.lineWidth, ls)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomArrow -> {
+            match (xEndNum, yEndNum) {
+                (Some(xeArr), Some(yeArr)) -> {
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux1 = getUX(r);
+                        let uy1 = getUY(r);
+                        let ux2 = mapToUnit(xScale, arrayGet(xeArr, r), "");
+                        let uy2 = mapToUnit(yScale, arrayGet(yeArr, r), "");
+                        if (isFinite(ux1) && isFinite(uy1) && isFinite(ux2) && isFinite(uy2)) {
+                            let Pt(p1x, p1y) = toPixel(flip, px, py, pw, ph, ux1, uy1);
+                            let Pt(p2x, p2y) = toPixel(flip, px, py, pw, ph, ux2, uy2);
+                            let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
+                            sceneLine(scene, p1x, p1y, p2x, p2y, col, layer.style.lineWidth, layer.style.lineStyle);
+                            sceneArrowHead(scene, p1x, p1y, p2x, p2y, layer.style.arrowHead, col)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomHline(yv) -> {
+            let uy = mapToUnit(yScale, yv, "");
+            if (isFinite(uy)) {
+                let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, 0.0, uy);
+                let Pt(x2, y2) = toPixel(flip, px, py, pw, ph, 1.0, uy);
+                let col = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> spec.theme.axisText };
+                sceneLine(scene, x1, y1, x2, y2, col, layer.style.lineWidth, layer.style.lineStyle)
+            } else ()
+        },
+
+        GeomVline(xv) -> {
+            let ux = mapToUnit(xScale, xv, "");
+            if (isFinite(ux)) {
+                let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, ux, 0.0);
+                let Pt(x2, y2) = toPixel(flip, px, py, pw, ph, ux, 1.0);
+                let col = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> spec.theme.axisText };
+                sceneLine(scene, x1, y1, x2, y2, col, layer.style.lineWidth, layer.style.lineStyle)
+            } else ()
+        },
+
+        GeomAbline(slope, intercept) -> {
+            match xScale {
+                ScaleCont { lo, hi, ticks: _, trans, fmt: _ } -> {
+                    let x0 = invertTransform(trans, lo);
+                    let x1 = invertTransform(trans, hi);
+                    let uy0 = mapToUnit(yScale, slope * x0 + intercept, "");
+                    let uy1 = mapToUnit(yScale, slope * x1 + intercept, "");
+                    if (isFinite(uy0) && isFinite(uy1)) {
+                        let Pt(p1x, p1y) = toPixel(flip, px, py, pw, ph, 0.0, uy0);
+                        let Pt(p2x, p2y) = toPixel(flip, px, py, pw, ph, 1.0, uy1);
+                        let col = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> spec.theme.axisText };
+                        sceneLine(scene, p1x, p1y, p2x, p2y, col, layer.style.lineWidth, layer.style.lineStyle)
+                    } else ()
+                },
+                _ -> (),
+            }
+        },
+
+        GeomText -> {
+            match lblStr {
+                None -> (),
+                Some(la) -> {
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let uy = getUY(r);
+                        if (isFinite(ux) && isFinite(uy)) {
+                            let Pt(tx, ty) = toPixel(flip, px, py, pw, ph, ux, uy);
+                            let col = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> spec.theme.axisTitle };
+                            let fsz = if (layer.style.size > 6.0) layer.style.size else 10.5;
+                            sceneText(scene, tx + layer.style.nudgeX, ty - layer.style.nudgeY, arrayGet(la, r), fsz, false, col, AnchorMiddle, 0.0)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomLabel -> {
+            match lblStr {
+                None -> (),
+                Some(la) -> {
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let uy = getUY(r);
+                        if (isFinite(ux) && isFinite(uy)) {
+                            let Pt(tx0, ty0) = toPixel(flip, px, py, pw, ph, ux, uy);
+                            let tx = tx0 + layer.style.nudgeX;
+                            let ty = ty0 - layer.style.nudgeY;
+                            let txt = arrayGet(la, r);
+                            let fsz = if (layer.style.size > 6.0) layer.style.size else 10.0;
+                            let tw = estimateTextWidth(txt, fsz, false) + 10.0;
+                            let th = fsz + 6.0;
+                            let bg = match layer.style.fill { Some(c) -> withAlpha(c, layer.style.alpha), None -> withAlpha(spec.theme.bg, 0.92) };
+                            let col = match layer.style.color { Some(c) -> withAlpha(c, 1.0), None -> spec.theme.axisTitle };
+                            sceneRect(scene, tx - tw * 0.5, ty - th * 0.5, tw, th, 3.0, bg, withAlpha(col, 0.55), 0.9);
+                            sceneText(scene, tx, ty, txt, fsz, false, col, AnchorMiddle, 0.0)
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+            }
+        },
+
+        GeomSmooth -> {
+            match (xNum, yNum) {
+                (Some(xa), Some(ya)) -> {
+                    let (_, buckets) = partitionRowsByGroup(rows, gStr);
+                    let ng = vecLen(buckets);
+                    let gi = cellNew(0);
+                    while (cellGet(gi) < ng) {
+                        let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
+                        let m = vecLen(gRows);
+                        if (m >= 2) {
+                            let ax = arrayNew(m, nanVal());
+                            let ay = arrayNew(m, nanVal());
+                            let k = cellNew(0);
+                            while (cellGet(k) < m) {
+                                let r = vecGetOr(gRows, cellGet(k), 0);
+                                arraySet(ax, cellGet(k), arrayGet(xa, r));
+                                arraySet(ay, cellGet(k), arrayGet(ya, r));
+                                cellSet(k, cellGet(k) + 1)
+                            };
+                            let curve = match layer.style.smoothMethod {
+                                SmoothOls -> computeOlsCurve(ax, ay, m, 36),
+                                SmoothLoess(sp) -> computeLoessCurve(ax, ay, m, sp, 44),
+                                SmoothRolling(win) -> computeRollingCurve(ax, ay, m, win),
+                            };
+                            if (vecLen(curve) >= 2) {
+                                let fr = vecGetOr(gRows, 0, 0);
+                                let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
+                                let ls = resolveLineStyle(layer.style, guides.linetypeGuide, ltStr, fr);
+                                let linePts = vecNew();
+                                let hiPts = vecNew();
+                                let loPts = vecNew();
+                                let c = cellNew(0);
+                                while (cellGet(c) < vecLen(curve)) {
+                                    let sp = vecGetOr(curve, cellGet(c), MkSmoothPt { x: 0.0, y: 0.0, yLo: 0.0, yHi: 0.0 });
+                                    let ux = mapToUnit(xScale, sp.x, "");
+                                    let uy = mapToUnit(yScale, sp.y, "");
+                                    if (isFinite(ux) && isFinite(uy)) {
+                                        vecPush(linePts, toPixel(flip, px, py, pw, ph, ux, uy));
+                                        if (layer.style.se) {
+                                            let uLo = mapToUnit(yScale, sp.yLo, "");
+                                            let uHi = mapToUnit(yScale, sp.yHi, "");
+                                            if (isFinite(uLo) && isFinite(uHi)) {
+                                                vecPush(hiPts, toPixel(flip, px, py, pw, ph, ux, uHi));
+                                                vecPush(loPts, toPixel(flip, px, py, pw, ph, ux, uLo))
+                                            } else ()
+                                        } else ()
+                                    } else ();
+                                    cellSet(c, cellGet(c) + 1)
+                                };
+                                if (layer.style.se && vecLen(hiPts) >= 2) {
+                                    let poly = vecNew();
+                                    let a = cellNew(0);
+                                    while (cellGet(a) < vecLen(hiPts)) {
+                                        vecPush(poly, vecGetOr(hiPts, cellGet(a), Pt(0.0, 0.0)));
+                                        cellSet(a, cellGet(a) + 1)
+                                    };
+                                    let b = cellNew(vecLen(loPts) - 1);
+                                    while (cellGet(b) >= 0) {
+                                        vecPush(poly, vecGetOr(loPts, cellGet(b), Pt(0.0, 0.0)));
+                                        cellSet(b, cellGet(b) - 1)
+                                    };
+                                    scenePolygon(scene, poly, withAlpha(col, 0.18), transparent(), 0.0)
+                                } else ();
+                                if (vecLen(linePts) >= 2) {
+                                    scenePolyline(scene, linePts, col, layer.style.lineWidth, ls)
+                                } else ()
+                            } else ()
+                        } else ();
+                        cellSet(gi, cellGet(gi) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomCandlestick -> {
+            match (openNum, highNum, lowNum, closeNum) {
+                (Some(oa), Some(ha), Some(la), Some(ca)) -> {
+                    let slotW = continuousSlotWidth(xScale, xNum, rows, n);
+                    let halfW = slotW * layer.style.barWidth * 0.42;
+                    let upC = match layer.style.upColor { Some(c) -> c, None -> hex("#10B981") };
+                    let dnC = match layer.style.downColor { Some(c) -> c, None -> hex("#EF4444") };
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let ov = arrayGet(oa, r);
+                        let hv = arrayGet(ha, r);
+                        let lv = arrayGet(la, r);
+                        let cv = arrayGet(ca, r);
+                        if (isFinite(ux) && isFinite(ov) && isFinite(hv) && isFinite(lv) && isFinite(cv)) {
+                            let col = withAlpha(if (cv >= ov) upC else dnC, layer.style.alpha);
+                            let uO = mapToUnit(yScale, ov, "");
+                            let uH = mapToUnit(yScale, hv, "");
+                            let uL = mapToUnit(yScale, lv, "");
+                            let uC = mapToUnit(yScale, cv, "");
+                            if (isFinite(uO) && isFinite(uH) && isFinite(uL) && isFinite(uC)) {
+                                // High-Low wick
+                                let Pt(wx1, wy1) = toPixel(flip, px, py, pw, ph, ux, uL);
+                                let Pt(wx2, wy2) = toPixel(flip, px, py, pw, ph, ux, uH);
+                                sceneLine(scene, wx1, wy1, wx2, wy2, col, 1.3, LineSolid);
+                                // Open-Close body
+                                let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux - halfW, uC);
+                                let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux + halfW, uO);
+                                let rw = abs(bx - ax);
+                                let rh = abs(by - ay);
+                                sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by,
+                                    if (rw < 1.5) 1.5 else rw, if (rh < 1.2) 1.2 else rh, 0.5, col, col, 0.8)
+                            } else ()
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomOhlc -> {
+            match (openNum, highNum, lowNum, closeNum) {
+                (Some(oa), Some(ha), Some(la), Some(ca)) -> {
+                    let slotW = continuousSlotWidth(xScale, xNum, rows, n);
+                    let tickU = slotW * layer.style.barWidth * 0.45;
+                    let upC = match layer.style.upColor { Some(c) -> c, None -> hex("#10B981") };
+                    let dnC = match layer.style.downColor { Some(c) -> c, None -> hex("#EF4444") };
+                    let i = cellNew(0);
+                    while (cellGet(i) < n) {
+                        let r = vecGetOr(rows, cellGet(i), 0);
+                        let ux = getUX(r);
+                        let ov = arrayGet(oa, r);
+                        let hv = arrayGet(ha, r);
+                        let lv = arrayGet(la, r);
+                        let cv = arrayGet(ca, r);
+                        if (isFinite(ux) && isFinite(ov) && isFinite(hv) && isFinite(lv) && isFinite(cv)) {
+                            let col = withAlpha(if (cv >= ov) upC else dnC, layer.style.alpha);
+                            let uO = mapToUnit(yScale, ov, "");
+                            let uH = mapToUnit(yScale, hv, "");
+                            let uL = mapToUnit(yScale, lv, "");
+                            let uC = mapToUnit(yScale, cv, "");
+                            if (isFinite(uO) && isFinite(uH) && isFinite(uL) && isFinite(uC)) {
+                                let Pt(wx1, wy1) = toPixel(flip, px, py, pw, ph, ux, uL);
+                                let Pt(wx2, wy2) = toPixel(flip, px, py, pw, ph, ux, uH);
+                                sceneLine(scene, wx1, wy1, wx2, wy2, col, layer.style.lineWidth, LineSolid);
+                                let Pt(ox1, oy1) = toPixel(flip, px, py, pw, ph, ux - tickU, uO);
+                                let Pt(ox2, oy2) = toPixel(flip, px, py, pw, ph, ux, uO);
+                                sceneLine(scene, ox1, oy1, ox2, oy2, col, layer.style.lineWidth, LineSolid);
+                                let Pt(cx1, cy1) = toPixel(flip, px, py, pw, ph, ux, uC);
+                                let Pt(cx2, cy2) = toPixel(flip, px, py, pw, ph, ux + tickU, uC);
+                                sceneLine(scene, cx1, cy1, cx2, cy2, col, layer.style.lineWidth, LineSolid)
+                            } else ()
+                        } else ();
+                        cellSet(i, cellGet(i) + 1)
+                    }
+                },
+                _ -> (),
+            }
+        },
+
+        GeomAnnotate(ann) -> match ann {
+            AnnotText { x, y, text } -> {
+                let ux = mapToUnit(xScale, x, "");
+                let uy = mapToUnit(yScale, y, "");
+                if (isFinite(ux) && isFinite(uy)) {
+                    let Pt(tx, ty) = toPixel(flip, px, py, pw, ph, ux, uy);
+                    let col = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> spec.theme.axisTitle };
+                    let fsz = if (layer.style.size > 6.0) layer.style.size else 11.0;
+                    sceneText(scene, tx + layer.style.nudgeX, ty - layer.style.nudgeY, text, fsz, true, col, AnchorMiddle, 0.0)
+                } else ()
+            },
+            AnnotRect { xmin, xmax, ymin, ymax } -> {
+                let ux0 = mapToUnit(xScale, xmin, "");
+                let ux1 = mapToUnit(xScale, xmax, "");
+                let uy0 = mapToUnit(yScale, ymin, "");
+                let uy1 = mapToUnit(yScale, ymax, "");
+                if (isFinite(ux0) && isFinite(ux1) && isFinite(uy0) && isFinite(uy1)) {
+                    let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux0, uy1);
+                    let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux1, uy0);
+                    let fillC = match layer.style.fill { Some(c) -> withAlpha(c, layer.style.alpha), None -> withAlpha(hex("#94A3B8"), 0.18) };
+                    let strokeC = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> transparent() };
+                    sceneRect(scene, if (ax < bx) ax else bx, if (ay < by) ay else by, abs(bx - ax), abs(by - ay), 0.0, fillC, strokeC, if (strokeC.a > 0.01) layer.style.lineWidth else 0.0)
+                } else ()
+            },
+            AnnotSegment { x, y, xend, yend, arrow } -> {
+                let ux1 = mapToUnit(xScale, x, "");
+                let uy1 = mapToUnit(yScale, y, "");
+                let ux2 = mapToUnit(xScale, xend, "");
+                let uy2 = mapToUnit(yScale, yend, "");
+                if (isFinite(ux1) && isFinite(uy1) && isFinite(ux2) && isFinite(uy2)) {
+                    let Pt(p1x, p1y) = toPixel(flip, px, py, pw, ph, ux1, uy1);
+                    let Pt(p2x, p2y) = toPixel(flip, px, py, pw, ph, ux2, uy2);
+                    let col = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> spec.theme.axisTitle };
+                    sceneLine(scene, p1x, p1y, p2x, p2y, col, layer.style.lineWidth, layer.style.lineStyle);
+                    if (arrow) sceneArrowHead(scene, p1x, p1y, p2x, p2y, layer.style.arrowHead, col) else ()
+                } else ()
+            },
+        },
+    }
+}
+
+pub def renderLayersRec(
+    scene: PlotScene, spec: PlotSpec, layers: List Layer, idx: Int,
+    flt: FacetFilter, xScale: AxisScale, yScale: AxisScale, secYScaleOpt: Option AxisScale,
+    guides: GuideBundle, px: Float, py: Float, pw: Float, ph: Float
+): Void = match layers {
+    Nil -> (),
+    Cons(l, rest) -> {
+        renderLayer(scene, spec, l, idx, flt, xScale, yScale, secYScaleOpt, guides, px, py, pw, ph);
+        renderLayersRec(scene, spec, rest, idx + 1, flt, xScale, yScale, secYScaleOpt, guides, px, py, pw, ph)
+    },
+}
+
+// ---- Polar Coordinate Rendering (Pie, Donut, Rose / Polar Bar, Radar) ----
+
+def buildArcSector(
+    cx: Float, cy: Float, rInner: Float, rOuter: Float,
+    a0: Float, a1: Float, steps: Int
+): Vec Point2 = {
+    let pts = vecNew();
+    let s = if (steps < 4) 4 else steps;
+    let i = cellNew(0);
+    while (cellGet(i) <= s) {
+        let ang = a0 + (a1 - a0) * intToFloat(cellGet(i)) / intToFloat(s);
+        vecPush(pts, Pt(cx + rOuter * cos(ang), cy + rOuter * sin(ang)));
+        cellSet(i, cellGet(i) + 1)
+    };
+    if (rInner > 0.5) {
+        let j = cellNew(s);
+        while (cellGet(j) >= 0) {
+            let ang = a0 + (a1 - a0) * intToFloat(cellGet(j)) / intToFloat(s);
+            vecPush(pts, Pt(cx + rInner * cos(ang), cy + rInner * sin(ang)));
+            cellSet(j, cellGet(j) - 1)
+        }
+    } else {
+        vecPush(pts, Pt(cx, cy))
+    };
+    pts
+}
+
+pub def renderPolarPanel(
+    scene: PlotScene, spec: PlotSpec, flt: FacetFilter, guides: GuideBundle,
+    thetaY: Bool, innerRatio: Float, startDeg: Float,
+    px: Float, py: Float, pw: Float, ph: Float
+): Void = {
+    let cx = px + pw * 0.5;
+    let cy = py + ph * 0.5;
+    let rMax = (if (pw < ph) pw else ph) * 0.44;
+    let rIn = rMax * (if (innerRatio < 0.0) 0.0 else if (innerRatio > 0.85) 0.85 else innerRatio);
+    let startRad = (startDeg - 90.0) * pi() / 180.0;
+    let tbl = spec.frame;
+    let rows = collectRowsForTable(tbl, flt);
+    let n = vecLen(rows);
+    let pal = spec.fillScale.palette;
+
+    if (thetaY) {
+        // Pie / Donut chart: angle proportional to y value
+        let yArrOpt = match spec.aes.y { Some(c) -> colToFloats(tbl, c), None -> None };
+        let fCol = match spec.aes.fill { Some(c) -> Some(c), None -> match spec.aes.color { Some(c) -> Some(c), None -> spec.aes.x } };
+        let fStr = match fCol { Some(c) -> colToStrings(tbl, c), None -> None };
+        let fNum = match fCol { Some(c) -> colToFloats(tbl, c), None -> None };
+        let lblStr = match spec.aes.label { Some(c) -> colToStrings(tbl, c), None -> None };
+        let total = cellNew(0.0);
+        match yArrOpt {
+            Some(ya) -> {
+                let i = cellNew(0);
+                while (cellGet(i) < n) {
+                    let v = arrayGet(ya, vecGetOr(rows, cellGet(i), 0));
+                    if (isFinite(v) && v > 0.0) cellSet(total, cellGet(total) + v) else ();
+                    cellSet(i, cellGet(i) + 1)
+                }
+            },
+            None -> cellSet(total, intToFloat(n)),
+        };
+        if (cellGet(total) > 0.0) {
+            let curAng = cellNew(startRad);
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let r = vecGetOr(rows, cellGet(i), 0);
+                let v = match yArrOpt { Some(ya) -> arrayGet(ya, r), None -> 1.0 };
+                if (isFinite(v) && v > 0.0) {
+                    let sweep = (v / cellGet(total)) * 2.0 * pi();
+                    let a0 = cellGet(curAng);
+                    let a1 = a0 + sweep;
+                    cellSet(curAng, a1);
+                    let steps = floatToInt(ceil(sweep * 18.0));
+                    let pts = buildArcSector(cx, cy, rIn, rMax, a0, a1, if (steps < 6) 6 else steps);
+                    let col = resolveFill(
+                        match spec.layers { Cons(l, _) -> l.style, Nil -> defaultLayerStyle() },
+                        guides, fStr, fNum, fStr, fNum, r, cellGet(i), pal, 0.92
+                    );
+                    scenePolygon(scene, pts, col, spec.theme.bg, 1.5);
+                    match lblStr {
+                        Some(la) -> {
+                            let midA = (a0 + a1) * 0.5;
+                            let rLbl = (rIn + rMax) * 0.55;
+                            sceneText(scene, cx + rLbl * cos(midA), cy + rLbl * sin(midA),
+                                arrayGet(la, r), 10.5, true, spec.theme.bg, AnchorMiddle, 0.0)
+                        },
+                        None -> (),
+                    }
+                } else ();
+                cellSet(i, cellGet(i) + 1)
+            }
+        } else ()
+    } else {
+        // Polar bar (Nightingale rose) / Radar chart: angle = category, radius = y value
+        let yArrOpt = match spec.aes.y { Some(c) -> colToFloats(tbl, c), None -> None };
+        let xStr = match spec.aes.x { Some(c) -> colToStrings(tbl, c), None -> None };
+        let fCol = match spec.aes.fill { Some(c) -> Some(c), None -> spec.aes.color };
+        let fStr = match fCol { Some(c) -> colToStrings(tbl, c), None -> None };
+        let fNum = match fCol { Some(c) -> colToFloats(tbl, c), None -> None };
+        // Draw concentric reference rings
+        let rRing = cellNew(1);
+        while (cellGet(rRing) <= 4) {
+            let rr = rMax * intToFloat(cellGet(rRing)) / 4.0;
+            sceneCircle(scene, cx, cy, rr, transparent(), spec.theme.gridMajor, 0.9);
+            cellSet(rRing, cellGet(rRing) + 1)
+        };
+        let maxY = cellNew(0.0);
+        match yArrOpt {
+            Some(ya) -> {
+                let i = cellNew(0);
+                while (cellGet(i) < n) {
+                    let v = arrayGet(ya, vecGetOr(rows, cellGet(i), 0));
+                    if (isFinite(v) && v > cellGet(maxY)) cellSet(maxY, v) else ();
+                    cellSet(i, cellGet(i) + 1)
+                }
+            },
+            None -> cellSet(maxY, 1.0),
+        };
+        if (n > 0 && cellGet(maxY) > 0.0) {
+            let slice = (2.0 * pi()) / intToFloat(n);
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let r = vecGetOr(rows, cellGet(i), 0);
+                let v = match yArrOpt { Some(ya) -> arrayGet(ya, r), None -> 1.0 };
+                let a0 = startRad + intToFloat(cellGet(i)) * slice;
+                let a1 = a0 + slice * 0.92;
+                let midA = (a0 + a1) * 0.5;
+                if (isFinite(v) && v > 0.0) {
+                    let rr = rIn + (rMax - rIn) * (v / cellGet(maxY));
+                    let pts = buildArcSector(cx, cy, rIn, rr, a0, a1, 14);
+                    let col = resolveFill(
+                        match spec.layers { Cons(l, _) -> l.style, Nil -> defaultLayerStyle() },
+                        guides, fStr, fNum, fStr, fNum, r, cellGet(i), pal, 0.85
+                    );
+                    scenePolygon(scene, pts, col, spec.theme.bg, 1.2)
+                } else ();
+                // Radial label outside outer ring
+                match xStr {
+                    Some(xa) -> {
+                        let lx = cx + (rMax + 14.0) * cos(midA);
+                        let ly = cy + (rMax + 14.0) * sin(midA);
+                        sceneText(scene, lx, ly, arrayGet(xa, r), spec.theme.axisTextSize, false, spec.theme.axisText, AnchorMiddle, 0.0)
+                    },
+                    None -> (),
+                };
+                cellSet(i, cellGet(i) + 1)
+            }
+        } else ()
+    }
+}

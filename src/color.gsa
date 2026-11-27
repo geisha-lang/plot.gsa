@@ -1,0 +1,295 @@
+// Color palettes, gradients & color algebra (`plot.color`).
+// Supports Okabe-Ito, Tableau10, Set2, Paired, Viridis, Plasma, Inferno,
+// Cool-Warm Diverging, RdYlGn Diverging, Grayscale, manual maps, and custom gradients.
+
+use std.option.{Option, Some, None}
+use std.str.{strStartsWith}
+use std.list.{listLen, listNth}
+use std.buf.{bufNew, bufPushByte, bufToString}
+
+pub data Color {
+    Rgba {
+        r: Int,
+        g: Int,
+        b: Int,
+        a: Float,
+    },
+}
+
+pub data PaletteKind {
+    PalOkabeIto,
+    PalTableau10,
+    PalSet2,
+    PalPaired,
+    PalViridis,
+    PalPlasma,
+    PalInferno,
+    PalDiverging,
+    PalRdYlGn,
+    PalGrayscale,
+    PalManual(List (String, Color)),
+    PalCustomList(List Color),
+    PalGradient(Color, Color),
+    PalGradient2(Color, Color, Color),
+}
+
+pub def rgb(r: Int, g: Int, b: Int): Color =
+    Rgba { r: clampByte(r), g: clampByte(g), b: clampByte(b), a: 1.0 }
+
+pub def rgba(r: Int, g: Int, b: Int, a: Float): Color =
+    Rgba { r: clampByte(r), g: clampByte(g), b: clampByte(b), a: clampAlpha(a) }
+
+pub def withAlpha(c: Color, alpha: Float): Color =
+    Rgba { r: c.r, g: c.g, b: c.b, a: clampAlpha(alpha) }
+
+pub def transparent(): Color = Rgba { r: 0, g: 0, b: 0, a: 0.0 }
+
+def clampByte(x: Int): Int =
+    if (x < 0) 0 else if (x > 255) 255 else x
+
+def clampAlpha(x: Float): Float =
+    if (x < 0.0) 0.0 else if (x > 1.0) 1.0 else x
+
+def hexDigitVal(b: Int): Int =
+    if (b >= 48 && b <= 57) b - 48
+    else if (b >= 65 && b <= 70) b - 55
+    else if (b >= 97 && b <= 102) b - 87
+    else 0
+
+def hexByte(s: String, off: Int): Int =
+    hexDigitVal(strByteAt(s, off)) * 16 + hexDigitVal(strByteAt(s, off + 1))
+
+pub def hex(s: String): Color = {
+    let off = if (strStartsWith(s, "#")) 1 else 0;
+    let n = strLen(s) - off;
+    if (n >= 8) {
+        let r = hexByte(s, off);
+        let g = hexByte(s, off + 2);
+        let b = hexByte(s, off + 4);
+        let a = intToFloat(hexByte(s, off + 6)) / 255.0;
+        rgba(r, g, b, a)
+    } else if (n >= 6) {
+        rgb(hexByte(s, off), hexByte(s, off + 2), hexByte(s, off + 4))
+    } else {
+        rgb(37, 99, 235)
+    }
+}
+
+def hexNibble(n: Int): Int =
+    if (n < 10) 48 + n else 87 + n
+
+pub def colorToHex(c: Color): String = {
+    let out = bufNew();
+    bufPushByte(out, 35); // '#'
+    bufPushByte(out, hexNibble(c.r / 16));
+    bufPushByte(out, hexNibble(c.r % 16));
+    bufPushByte(out, hexNibble(c.g / 16));
+    bufPushByte(out, hexNibble(c.g % 16));
+    bufPushByte(out, hexNibble(c.b / 16));
+    bufPushByte(out, hexNibble(c.b % 16));
+    bufToString(out)
+}
+
+pub def lerpColor(c0: Color, c1: Color, t: Float): Color = {
+    let u = clampAlpha(t);
+    let r = floatToInt(intToFloat(c0.r) + (intToFloat(c1.r) - intToFloat(c0.r)) * u + 0.5);
+    let g = floatToInt(intToFloat(c0.g) + (intToFloat(c1.g) - intToFloat(c0.g)) * u + 0.5);
+    let b = floatToInt(intToFloat(c0.b) + (intToFloat(c1.b) - intToFloat(c0.b)) * u + 0.5);
+    let a = c0.a + (c1.a - c0.a) * u;
+    rgba(r, g, b, a)
+}
+
+pub def isDivergingPalette(pal: PaletteKind): Bool = match pal {
+    PalDiverging -> true,
+    PalRdYlGn -> true,
+    PalGradient2(_, _, _) -> true,
+    _ -> false,
+}
+
+// ---- Discrete Palettes ----
+
+pub def paletteOkabeIto(idx: Int): Color = {
+    let k = idx % 8;
+    let i = if (k < 0) k + 8 else k;
+    if (i == 0) hex("#0072B2")
+    else if (i == 1) hex("#E69F00")
+    else if (i == 2) hex("#009E73")
+    else if (i == 3) hex("#D55E00")
+    else if (i == 4) hex("#CC79A7")
+    else if (i == 5) hex("#56B4E9")
+    else if (i == 6) hex("#F0E442")
+    else hex("#333333")
+}
+
+pub def paletteTableau10(idx: Int): Color = {
+    let k = idx % 10;
+    let i = if (k < 0) k + 10 else k;
+    if (i == 0) hex("#4E79A7")
+    else if (i == 1) hex("#F28E2B")
+    else if (i == 2) hex("#E15759")
+    else if (i == 3) hex("#76B7B2")
+    else if (i == 4) hex("#59A14F")
+    else if (i == 5) hex("#EDC948")
+    else if (i == 6) hex("#B07AA1")
+    else if (i == 7) hex("#FF9DA7")
+    else if (i == 8) hex("#9C755F")
+    else hex("#BAB0AC")
+}
+
+pub def paletteSet2(idx: Int): Color = {
+    let k = idx % 8;
+    let i = if (k < 0) k + 8 else k;
+    if (i == 0) hex("#66C2A5")
+    else if (i == 1) hex("#FC8D62")
+    else if (i == 2) hex("#8DA0CB")
+    else if (i == 3) hex("#E78AC3")
+    else if (i == 4) hex("#A6D854")
+    else if (i == 5) hex("#FFD92F")
+    else if (i == 6) hex("#E5C494")
+    else hex("#B3B3B3")
+}
+
+pub def palettePaired(idx: Int): Color = {
+    let k = idx % 12;
+    let i = if (k < 0) k + 12 else k;
+    if (i == 0) hex("#A6CEE3")
+    else if (i == 1) hex("#1F78B4")
+    else if (i == 2) hex("#B2DF8A")
+    else if (i == 3) hex("#33A02C")
+    else if (i == 4) hex("#FB9A99")
+    else if (i == 5) hex("#E31A1C")
+    else if (i == 6) hex("#FDBF6F")
+    else if (i == 7) hex("#FF7F00")
+    else if (i == 8) hex("#CAB2D6")
+    else if (i == 9) hex("#6A3D9A")
+    else if (i == 10) hex("#FFFF99")
+    else hex("#B15928")
+}
+
+// ---- Continuous Palettes (t in [0, 1]) ----
+
+pub def paletteViridis(t: Float): Color = {
+    let u = clampAlpha(t);
+    let s0 = hex("#440154");
+    let s1 = hex("#414487");
+    let s2 = hex("#2A788E");
+    let s3 = hex("#22A884");
+    let s4 = hex("#7AD151");
+    let s5 = hex("#FDE725");
+    let x = u * 5.0;
+    if (x <= 1.0) lerpColor(s0, s1, x)
+    else if (x <= 2.0) lerpColor(s1, s2, x - 1.0)
+    else if (x <= 3.0) lerpColor(s2, s3, x - 2.0)
+    else if (x <= 4.0) lerpColor(s3, s4, x - 3.0)
+    else lerpColor(s4, s5, x - 4.0)
+}
+
+pub def palettePlasma(t: Float): Color = {
+    let u = clampAlpha(t);
+    let s0 = hex("#0D0887");
+    let s1 = hex("#6A00A8");
+    let s2 = hex("#B12A90");
+    let s3 = hex("#E16462");
+    let s4 = hex("#FCA636");
+    let s5 = hex("#F0F921");
+    let x = u * 5.0;
+    if (x <= 1.0) lerpColor(s0, s1, x)
+    else if (x <= 2.0) lerpColor(s1, s2, x - 1.0)
+    else if (x <= 3.0) lerpColor(s2, s3, x - 2.0)
+    else if (x <= 4.0) lerpColor(s3, s4, x - 3.0)
+    else lerpColor(s4, s5, x - 4.0)
+}
+
+pub def paletteInferno(t: Float): Color = {
+    let u = clampAlpha(t);
+    let s0 = hex("#000004");
+    let s1 = hex("#420A68");
+    let s2 = hex("#932667");
+    let s3 = hex("#DD513A");
+    let s4 = hex("#FCA50A");
+    let s5 = hex("#FCFFA4");
+    let x = u * 5.0;
+    if (x <= 1.0) lerpColor(s0, s1, x)
+    else if (x <= 2.0) lerpColor(s1, s2, x - 1.0)
+    else if (x <= 3.0) lerpColor(s2, s3, x - 2.0)
+    else if (x <= 4.0) lerpColor(s3, s4, x - 3.0)
+    else lerpColor(s4, s5, x - 4.0)
+}
+
+pub def paletteDiverging(t: Float): Color = {
+    let u = clampAlpha(t);
+    let neg = hex("#2166AC");
+    let mid = hex("#F7F7F7");
+    let pos = hex("#B2182B");
+    if (u <= 0.5) lerpColor(neg, mid, u * 2.0)
+    else lerpColor(mid, pos, (u - 0.5) * 2.0)
+}
+
+pub def paletteRdYlGn(t: Float): Color = {
+    let u = clampAlpha(t);
+    let neg = hex("#D73027");
+    let mid = hex("#FFFFBF");
+    let pos = hex("#1A9850");
+    if (u <= 0.5) lerpColor(neg, mid, u * 2.0)
+    else lerpColor(mid, pos, (u - 0.5) * 2.0)
+}
+
+pub def paletteGrayscale(t: Float): Color =
+    lerpColor(hex("#111827"), hex("#E5E7EB"), clampAlpha(t))
+
+def lookupManual(entries: List (String, Color), key: String): Option Color = match entries {
+    Nil -> None,
+    Cons((k, c), rest) -> if (k == key) Some(c) else lookupManual(rest, key),
+}
+
+/// Resolve a discrete color by category label & index.
+pub def pickDiscreteColorNamed(pal: PaletteKind, label: String, idx: Int): Color = match pal {
+    PalOkabeIto -> paletteOkabeIto(idx),
+    PalTableau10 -> paletteTableau10(idx),
+    PalSet2 -> paletteSet2(idx),
+    PalPaired -> palettePaired(idx),
+    PalViridis -> paletteViridis(intToFloat(idx % 6) / 5.0),
+    PalPlasma -> palettePlasma(intToFloat(idx % 6) / 5.0),
+    PalInferno -> paletteInferno(intToFloat(idx % 6) / 5.0),
+    PalDiverging -> paletteDiverging(intToFloat(idx % 6) / 5.0),
+    PalRdYlGn -> paletteRdYlGn(intToFloat(idx % 6) / 5.0),
+    PalGrayscale -> paletteGrayscale(intToFloat(idx % 6) / 5.0),
+    PalManual(entries) -> match lookupManual(entries, label) {
+        Some(c) -> c,
+        None -> paletteOkabeIto(idx),
+    },
+    PalCustomList(cs) -> {
+        let n = listLen(cs);
+        if (n <= 0) paletteOkabeIto(idx)
+        else {
+            let k = idx % n;
+            let i = if (k < 0) k + n else k;
+            match listNth(cs, i) { Some(c) -> c, None -> paletteOkabeIto(idx) }
+        }
+    },
+    PalGradient(c0, c1) -> lerpColor(c0, c1, intToFloat(idx % 6) / 5.0),
+    PalGradient2(c0, c1, c2) -> {
+        let u = intToFloat(idx % 6) / 5.0;
+        if (u <= 0.5) lerpColor(c0, c1, u * 2.0) else lerpColor(c1, c2, (u - 0.5) * 2.0)
+    },
+}
+
+pub def pickDiscreteColor(pal: PaletteKind, idx: Int): Color =
+    pickDiscreteColorNamed(pal, "", idx)
+
+/// Resolve a continuous color for normalized `t` in `[0, 1]`.
+pub def pickContinuousColor(pal: PaletteKind, t: Float): Color = {
+    let u = clampAlpha(t);
+    match pal {
+        PalViridis -> paletteViridis(u),
+        PalPlasma -> palettePlasma(u),
+        PalInferno -> paletteInferno(u),
+        PalDiverging -> paletteDiverging(u),
+        PalRdYlGn -> paletteRdYlGn(u),
+        PalGrayscale -> paletteGrayscale(u),
+        PalGradient(c0, c1) -> lerpColor(c0, c1, u),
+        PalGradient2(c0, c1, c2) ->
+            if (u <= 0.5) lerpColor(c0, c1, u * 2.0) else lerpColor(c1, c2, (u - 0.5) * 2.0),
+        _ -> paletteViridis(u),
+    }
+}

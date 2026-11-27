@@ -1,0 +1,1018 @@
+// Grammar of Graphics Layout, Dynamic Margins, Multi-Legend, FacetGrid & Patchwork Engine (`plot.render`).
+// Compiles `Plot` (single panel, FacetWrap, FacetGrid, or weighted/aligned Patchwork) into `PlotScene`.
+
+use std.option.{Option, Some, None}
+use std.list.{listLen, listNth}
+use std.vec.{Vec, vecNew, vecPush, vecLen, vecGetOr}
+use std.math.{abs, sin, cos, pi, floor, ceil}
+use plot.table.{isFinite, colToStrings}
+use plot.color.{Color, withAlpha, transparent, pickDiscreteColorNamed, pickContinuousColor}
+use plot.scene.{
+    PlotScene, Point2, Pt, LineStyle, LineSolid,
+    AnchorStart, AnchorMiddle, AnchorEnd,
+    sceneNew, sceneRect, sceneCircle, sceneLine, sceneText, sceneMarker,
+    sceneClipPush, sceneClipPop, pickPointShape, pickLineStyle
+}
+use plot.theme.{Theme, themeMinimal, LegendPosition, LegendRight, LegendLeft, LegendTop, LegendBottom, LegendNonePos}
+use plot.scale.{
+    ScaleTransform, TransLinear, TickFormat,
+    invertTransform, formatTickValue, fmtTick, estimateTextWidth, distinctStrings
+}
+use plot.ast.{
+    CoordSpec, CoordCartesian, CoordPolar,
+    FacetSpec, FacetNone, FacetWrap, FacetGrid,
+    FacetScale, FacetFixed, FacetFreeX, FacetFreeY, FacetFree,
+    SecAxisSpec, SecAxisNone, SecAxisLinear, SecAxisAuto,
+    LabelVal, LblAuto, LblSet, LblHidden,
+    PlotSpec, Plot, SinglePlot, HStack, VStack
+}
+use plot.render_scale.{
+    FacetFilter, MkFacetFilter, noFacetFilter,
+    AxisScale, ScaleCont, ScaleDisc, mapUnitX, mapUnitY,
+    GuideBundle, ColorGuide, ColorGuideNone, ColorGuideDiscrete, ColorGuideContinuous,
+    SizeGuide, SizeGuideNone, SizeGuideActive,
+    ShapeGuide, ShapeGuideNone, ShapeGuideActive,
+    LinetypeGuide, LinetypeGuideNone, LinetypeGuideActive,
+    buildGuides, computeXScale, computeYScale, computeSecYScale,
+    layerHasHist, layerHasBar, layerHasDensity, layerHasEcdf, layerHasQq
+}
+use plot.render_geom.{renderLayersRec, renderPolarPanel}
+
+// ---- Dynamic Margin & Legend Measurement ----
+
+data PanelMargins {
+    MkMargins {
+        left: Float,
+        right: Float,
+        top: Float,
+        bottom: Float,
+        legendW: Float,
+        legendH: Float,
+        secYPad: Float,
+        xAngle: Float,
+        xStride: Int,
+    },
+}
+
+data PadOverride {
+    MkPadOverride {
+        minLeft: Float,
+        minRight: Float,
+        minTop: Float,
+        minBottom: Float,
+        suppressLegend: Bool,
+    },
+}
+
+def noPadOverride(): PadOverride = MkPadOverride {
+    minLeft: 0.0, minRight: 0.0, minTop: 0.0, minBottom: 0.0, suppressLegend: false,
+}
+
+def maxF(a: Float, b: Float): Float = if (a > b) a else b
+
+def maxTickWidthCont(ticks: List Float, trans: ScaleTransform, fmt: TickFormat, fontSize: Float, acc: Float): Float =
+    match ticks {
+        Nil -> acc,
+        Cons(t, rest) -> {
+            let lbl = formatTickValue(fmt, invertTransform(trans, t));
+            let w = estimateTextWidth(lbl, fontSize, false);
+            maxTickWidthCont(rest, trans, fmt, fontSize, maxF(acc, w))
+        },
+    }
+
+def maxTickWidthDisc(cats: Vec String, fontSize: Float): Float = {
+    let best = cellNew(0.0);
+    let n = vecLen(cats);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let w = estimateTextWidth(vecGetOr(cats, cellGet(i), ""), fontSize, false);
+        if (w > cellGet(best)) cellSet(best, w) else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    cellGet(best)
+}
+
+def scaleMaxTickWidth(sc: AxisScale, fontSize: Float): Float = match sc {
+    ScaleCont { lo: _, hi: _, ticks, trans, fmt } -> maxTickWidthCont(ticks, trans, fmt, fontSize, 0.0),
+    ScaleDisc { cats } -> maxTickWidthDisc(cats, fontSize),
+}
+
+def scaleTickCount(sc: AxisScale): Int = match sc {
+    ScaleCont { lo: _, hi: _, ticks, trans: _, fmt: _ } -> listLen(ticks),
+    ScaleDisc { cats } -> vecLen(cats),
+}
+
+def hasAnyLegend(guides: GuideBundle, showLegend: Bool, pos: LegendPosition): Bool =
+    if (!showLegend) false
+    else match pos {
+        LegendNonePos -> false,
+        _ -> {
+            let c = match guides.colorGuide { ColorGuideNone -> false, _ -> true };
+            let f = match guides.fillGuide { ColorGuideNone -> false, _ -> true };
+            let sz = match guides.sizeGuide { SizeGuideNone -> false, _ -> true };
+            let sh = match guides.shapeGuide { ShapeGuideNone -> false, _ -> true };
+            let lt = match guides.linetypeGuide { LinetypeGuideNone -> false, _ -> true };
+            c || f || sz || sh || lt
+        },
+    }
+
+def measureColorGuideBox(cg: ColorGuide, fontSize: Float): (Float, Float) = match cg {
+    ColorGuideNone -> (0.0, 0.0),
+    ColorGuideDiscrete { colName: _, title, items, palette: _ } -> {
+        let tw = estimateTextWidth(title, fontSize, true);
+        let maxItemW = maxTickWidthDisc(items, fontSize) + 22.0;
+        let w = maxF(tw, maxItemW) + 10.0;
+        let h = 24.0 + intToFloat(vecLen(items)) * 19.0;
+        (w, h)
+    },
+    ColorGuideContinuous { colName: _, title, lo, hi, midpoint, palette: _ } -> {
+        let tw = estimateTextWidth(title, fontSize, true);
+        let wLo = estimateTextWidth(fmtTick(lo), fontSize, false);
+        let wHi = estimateTextWidth(fmtTick(hi), fontSize, false);
+        let wMp = match midpoint { Some(m) -> estimateTextWidth(fmtTick(m), fontSize, false), None -> 0.0 };
+        let w = maxF(tw, 24.0 + maxF(maxF(wLo, wHi), wMp)) + 10.0;
+        (w, 138.0)
+    },
+}
+
+def measureGuidesSize(guides: GuideBundle, showLegend: Bool, th: Theme): (Float, Float) =
+    if (!hasAnyLegend(guides, showLegend, th.legendPosition)) (0.0, 0.0)
+    else {
+        let fs = th.legendTextSize;
+        let (cw, ch) = measureColorGuideBox(guides.colorGuide, fs);
+        let (fw, fh) = if (guides.sameColorFill) (0.0, 0.0) else measureColorGuideBox(guides.fillGuide, fs);
+        let (szw, szh) = match guides.sizeGuide {
+            SizeGuideNone -> (0.0, 0.0),
+            SizeGuideActive { colName, lo, hi, rMin: _, rMax: _ } -> {
+                let tw = estimateTextWidth(colName, fs, true);
+                let bw = maxF(estimateTextWidth(fmtTick(lo), fs, false), estimateTextWidth(fmtTick(hi), fs, false)) + 28.0;
+                (maxF(tw, bw) + 8.0, 84.0)
+            },
+        };
+        let (shw, shh) = match guides.shapeGuide {
+            ShapeGuideNone -> (0.0, 0.0),
+            ShapeGuideActive { colName, items } -> {
+                let tw = estimateTextWidth(colName, fs, true);
+                let iw = maxTickWidthDisc(items, fs) + 22.0;
+                (maxF(tw, iw) + 8.0, 24.0 + intToFloat(vecLen(items)) * 19.0)
+            },
+        };
+        let (ltw, lth) = match guides.linetypeGuide {
+            LinetypeGuideNone -> (0.0, 0.0),
+            LinetypeGuideActive { colName, items } -> {
+                let tw = estimateTextWidth(colName, fs, true);
+                let iw = maxTickWidthDisc(items, fs) + 30.0;
+                (maxF(tw, iw) + 8.0, 24.0 + intToFloat(vecLen(items)) * 19.0)
+            },
+        };
+        let maxW = maxF(maxF(maxF(cw, fw), maxF(szw, shw)), ltw);
+        let sumH = ch + fh + szh + shh + lth;
+        match th.legendPosition {
+            LegendTop -> (maxW, 38.0),
+            LegendBottom -> (maxW, 38.0),
+            _ -> (maxF(maxW + 14.0, 74.0), sumH),
+        }
+    }
+
+def resolveAxisTitles(spec: PlotSpec): (String, String) = {
+    let flip = match spec.coord {
+        CoordCartesian { flip: fl, xLim: _, yLim: _, fixedRatio: _ } -> fl,
+        _ -> false,
+    };
+    let defaultX = if (layerHasQq(spec.layers)) "Theoretical Quantiles"
+        else match spec.aes.x { Some(s) -> s, None -> "" };
+    let defaultY = match spec.aes.y {
+        Some(s) -> s,
+        None -> if (layerHasHist(spec.layers)) {
+            let isDens = match spec.layers { Cons(l, _) -> l.style.histDensity, Nil -> false };
+            if (isDens) "density" else "count"
+        } else if (layerHasBar(spec.layers)) "count"
+        else if (layerHasDensity(spec.layers)) "density"
+        else if (layerHasEcdf(spec.layers)) "ECDF"
+        else "",
+    };
+    let xT0 = match spec.labels.xLabel {
+        LblSet(s) -> s,
+        LblHidden -> "",
+        LblAuto -> defaultX,
+    };
+    let yT0 = match spec.labels.yLabel {
+        LblSet(s) -> s,
+        LblHidden -> "",
+        LblAuto -> defaultY,
+    };
+    if (!flip) (xT0, yT0) else (yT0, xT0)
+}
+
+def computeSingleMargins(
+    spec: PlotSpec, xScale: AxisScale, yScale: AxisScale, secYOpt: Option AxisScale,
+    guides: GuideBundle, totalW: Float, suppressLegend: Bool
+): PanelMargins = {
+    let th = spec.theme;
+    let isPolar = match spec.coord { CoordPolar { thetaY: _, innerRadius: _, startAngle: _ } -> true, _ -> false };
+    let flip = match spec.coord { CoordCartesian { flip: fl, xLim: _, yLim: _, fixedRatio: _ } -> fl, _ -> false };
+    let horizScale = if (!flip) xScale else yScale;
+    let vertScale = if (!flip) yScale else xScale;
+
+    let (xTitle, yTitle) = resolveAxisTitles(spec);
+    let showLeg = spec.showLegend && !suppressLegend;
+    let (legW, legH) = measureGuidesSize(guides, showLeg, th);
+
+    let hasTitle = match spec.labels.title { Some(_) -> true, None -> false };
+    let hasSub = match spec.labels.subtitle { Some(_) -> true, None -> false };
+    let hasCap = match spec.labels.caption { Some(_) -> true, None -> false };
+
+    let topLeg = match th.legendPosition { LegendTop -> if (legH > 0.0) legH else 0.0, _ -> 0.0 };
+    let botLeg = match th.legendPosition { LegendBottom -> if (legH > 0.0) legH else 0.0, _ -> 0.0 };
+    let rightLeg = match th.legendPosition { LegendRight -> legW, _ -> 0.0 };
+    let leftLeg = match th.legendPosition { LegendLeft -> legW, _ -> 0.0 };
+
+    let topPad = 14.0 + (if (hasTitle) th.titleSize + 10.0 else 0.0) + (if (hasSub) th.subtitleSize + 8.0 else 0.0) + topLeg;
+
+    if (isPolar) {
+        MkMargins {
+            left: 20.0 + leftLeg,
+            right: 20.0 + rightLeg,
+            top: topPad,
+            bottom: 20.0 + botLeg + (if (hasCap) 18.0 else 0.0),
+            legendW: legW, legendH: legH, secYPad: 0.0, xAngle: 0.0, xStride: 1,
+        }
+    } else {
+        let yTickW = scaleMaxTickWidth(vertScale, th.axisTextSize);
+        let leftBase = maxF(34.0, yTickW + 16.0 + (if (strLen(yTitle) > 0) th.axisTitleSize + 14.0 else 4.0));
+        let leftPad = leftBase + leftLeg;
+
+        let secYPad = match secYOpt {
+            None -> 0.0,
+            Some(sy) -> {
+                let syTickW = scaleMaxTickWidth(sy, th.axisTextSize);
+                let hasSecLbl = match spec.secY {
+                    SecAxisLinear { scale: _, offset: _, label, fmt: _, color: _ } -> strLen(label) > 0,
+                    SecAxisAuto { label, fmt: _, color: _ } -> strLen(label) > 0,
+                    SecAxisNone -> false,
+                };
+                syTickW + 16.0 + (if (hasSecLbl) th.axisTitleSize + 14.0 else 6.0)
+            },
+        };
+        let rightFacetStrip = match spec.facet { FacetGrid { rowCol: _, colCol: _, scales: _ } -> 24.0, _ -> 0.0 };
+        let rightPad = 18.0 + secYPad + rightFacetStrip + rightLeg;
+
+        // X axis label collision detection: auto-rotate or thin if crowded
+        let estPanelW = maxF(120.0, totalW - leftPad - rightPad);
+        let xTickW = scaleMaxTickWidth(horizScale, th.axisTextSize);
+        let nTicksX = scaleTickCount(horizScale);
+        let perSlotW = estPanelW / intToFloat(if (nTicksX < 1) 1 else nTicksX);
+        let (xAngle, xStride) = match th.axisTextXAngle {
+            Some(deg) -> {
+                let stride = if (nTicksX > 18 && perSlotW < 14.0) floatToInt(ceil(14.0 / maxF(perSlotW, 1.0))) else 1;
+                (deg, stride)
+            },
+            None -> {
+                if (nTicksX > 1 && xTickW + 8.0 > perSlotW) {
+                    // Rotate -35 deg first; if still too crowded, also thin labels
+                    let rad = 35.0 * pi() / 180.0;
+                    let projW = xTickW * cos(rad) * 0.45 + th.axisTextSize;
+                    let stride = if (projW > perSlotW) floatToInt(ceil(projW / maxF(perSlotW, 1.0))) else 1;
+                    (-35.0, stride)
+                } else (0.0, 1)
+            },
+        };
+        let extraRotH = if (abs(xAngle) > 1.0) {
+            let rad = abs(xAngle) * pi() / 180.0;
+            xTickW * sin(rad) * 0.85
+        } else 0.0;
+        let botPad = 24.0 + extraRotH + (if (strLen(xTitle) > 0) th.axisTitleSize + 14.0 else 4.0) + botLeg + (if (hasCap) 18.0 else 0.0);
+
+        MkMargins {
+            left: leftPad, right: rightPad, top: topPad, bottom: botPad,
+            legendW: legW, legendH: legH, secYPad: secYPad, xAngle: xAngle, xStride: xStride,
+        }
+    }
+}
+
+// ---- Axes, Gridlines & Secondary Y Axis ----
+
+def drawContTicksX(
+    scene: PlotScene, th: Theme, px: Float, py: Float, pw: Float, ph: Float,
+    lo: Float, hi: Float, trans: ScaleTransform, fmt: TickFormat,
+    ticks: List Float, showLabels: Bool, xAngle: Float, xStride: Int, idx: Int
+): Void = match ticks {
+    Nil -> (),
+    Cons(t, rest) -> {
+        let u = if (hi > lo) (t - lo) / (hi - lo) else 0.5;
+        if (u >= -0.001 && u <= 1.001) {
+            let x = mapUnitX(px, pw, u);
+            if (th.showGridMajor) {
+                sceneLine(scene, x, py, x, py + ph, th.gridMajor, 1.0, LineSolid)
+            } else ();
+            if (showLabels && (idx % (if (xStride < 1) 1 else xStride) == 0)) {
+                let lbl = formatTickValue(fmt, invertTransform(trans, t));
+                let anchor = if (xAngle < -5.0) AnchorEnd else if (xAngle > 5.0) AnchorStart else AnchorMiddle;
+                let yOff = if (abs(xAngle) > 5.0) 10.0 else 14.0;
+                sceneText(scene, x, py + ph + yOff, lbl, th.axisTextSize, false, th.axisText, anchor, xAngle)
+            } else ()
+        } else ();
+        drawContTicksX(scene, th, px, py, pw, ph, lo, hi, trans, fmt, rest, showLabels, xAngle, xStride, idx + 1)
+    },
+}
+
+def drawContTicksY(
+    scene: PlotScene, th: Theme, px: Float, py: Float, pw: Float, ph: Float,
+    lo: Float, hi: Float, trans: ScaleTransform, fmt: TickFormat,
+    ticks: List Float, showLabels: Bool
+): Void = match ticks {
+    Nil -> (),
+    Cons(t, rest) -> {
+        let u = if (hi > lo) (t - lo) / (hi - lo) else 0.5;
+        if (u >= -0.001 && u <= 1.001) {
+            let y = mapUnitY(py, ph, u);
+            if (th.showGridMajor) {
+                sceneLine(scene, px, y, px + pw, y, th.gridMajor, 1.0, LineSolid)
+            } else ();
+            if (showLabels) {
+                let lbl = formatTickValue(fmt, invertTransform(trans, t));
+                sceneText(scene, px - 8.0, y, lbl, th.axisTextSize, false, th.axisText, AnchorEnd, 0.0)
+            } else ()
+        } else ();
+        drawContTicksY(scene, th, px, py, pw, ph, lo, hi, trans, fmt, rest, showLabels)
+    },
+}
+
+def drawSecTicksY(
+    scene: PlotScene, th: Theme, px: Float, py: Float, pw: Float, ph: Float,
+    lo: Float, hi: Float, trans: ScaleTransform, fmt: TickFormat,
+    ticks: List Float, col: Color
+): Void = match ticks {
+    Nil -> (),
+    Cons(t, rest) -> {
+        let u = if (hi > lo) (t - lo) / (hi - lo) else 0.5;
+        if (u >= -0.001 && u <= 1.001) {
+            let y = mapUnitY(py, ph, u);
+            sceneLine(scene, px + pw, y, px + pw + 4.0, y, col, 1.0, LineSolid);
+            let lbl = formatTickValue(fmt, invertTransform(trans, t));
+            sceneText(scene, px + pw + 8.0, y, lbl, th.axisTextSize, false, col, AnchorStart, 0.0)
+        } else ();
+        drawSecTicksY(scene, th, px, py, pw, ph, lo, hi, trans, fmt, rest, col)
+    },
+}
+
+def drawPanelAxes(
+    scene: PlotScene, th: Theme, flip: Bool,
+    xScale: AxisScale, yScale: AxisScale, secYOpt: Option AxisScale, secSpec: SecAxisSpec,
+    px: Float, py: Float, pw: Float, ph: Float,
+    showXLabels: Bool, showYLabels: Bool, showSecYLabels: Bool,
+    xAngle: Float, xStride: Int
+): Void = {
+    let horizScale = if (!flip) xScale else yScale;
+    let vertScale = if (!flip) yScale else xScale;
+
+    sceneRect(scene, px, py, pw, ph, 0.0, th.panelBg, th.panelBorder, 1.0);
+
+    // X grid & ticks
+    match horizScale {
+        ScaleCont { lo, hi, ticks, trans, fmt } ->
+            drawContTicksX(scene, th, px, py, pw, ph, lo, hi, trans, fmt, ticks, showXLabels, xAngle, xStride, 0),
+        ScaleDisc { cats } -> {
+            let nc = vecLen(cats);
+            let stride = if (xStride < 1) 1 else xStride;
+            let i = cellNew(0);
+            while (cellGet(i) < nc) {
+                let k = cellGet(i);
+                let u = (intToFloat(k) + 0.5) / intToFloat(nc);
+                let x = mapUnitX(px, pw, u);
+                if (th.showGridMinor) {
+                    sceneLine(scene, x, py, x, py + ph, th.gridMinor, 1.0, LineSolid)
+                } else ();
+                if (showXLabels && (k % stride == 0)) {
+                    let anchor = if (xAngle < -5.0) AnchorEnd else if (xAngle > 5.0) AnchorStart else AnchorMiddle;
+                    let yOff = if (abs(xAngle) > 5.0) 10.0 else 14.0;
+                    sceneText(scene, x, py + ph + yOff, vecGetOr(cats, k, ""), th.axisTextSize, false, th.axisText, anchor, xAngle)
+                } else ();
+                cellSet(i, k + 1)
+            }
+        },
+    };
+
+    // Y grid & ticks
+    match vertScale {
+        ScaleCont { lo, hi, ticks, trans, fmt } ->
+            drawContTicksY(scene, th, px, py, pw, ph, lo, hi, trans, fmt, ticks, showYLabels),
+        ScaleDisc { cats } -> {
+            let nc = vecLen(cats);
+            let i = cellNew(0);
+            while (cellGet(i) < nc) {
+                let k = cellGet(i);
+                let u = (intToFloat(k) + 0.5) / intToFloat(nc);
+                let y = mapUnitY(py, ph, u);
+                if (th.showGridMinor) {
+                    sceneLine(scene, px, y, px + pw, y, th.gridMinor, 1.0, LineSolid)
+                } else ();
+                if (showYLabels) {
+                    sceneText(scene, px - 8.0, y, vecGetOr(cats, k, ""), th.axisTextSize, false, th.axisText, AnchorEnd, 0.0)
+                } else ();
+                cellSet(i, k + 1)
+            }
+        },
+    };
+
+    // Axis lines
+    sceneLine(scene, px, py + ph, px + pw, py + ph, th.axisLine, 1.0, LineSolid);
+    sceneLine(scene, px, py, px, py + ph, th.axisLine, 1.0, LineSolid);
+
+    // Optional Secondary Y axis on right edge
+    if (showSecYLabels && !flip) {
+        match secYOpt {
+            Some(ScaleCont { lo, hi, ticks, trans, fmt }) -> {
+                let secCol = match secSpec {
+                    SecAxisLinear { scale: _, offset: _, label: _, fmt: _, color: Some(c) } -> c,
+                    SecAxisAuto { label: _, fmt: _, color: Some(c) } -> c,
+                    _ -> th.axisText,
+                };
+                sceneLine(scene, px + pw, py, px + pw, py + ph, secCol, 1.0, LineSolid);
+                drawSecTicksY(scene, th, px, py, pw, ph, lo, hi, trans, fmt, ticks, secCol)
+            },
+            _ -> (),
+        }
+    } else ()
+}
+
+// ---- Multi-Guide Legend Rendering ----
+
+def drawColorGuideVert(scene: PlotScene, th: Theme, cg: ColorGuide, lx: Float, ly: Float, availH: Float): Float =
+    match cg {
+        ColorGuideNone -> ly,
+        ColorGuideDiscrete { colName: _, title, items, palette } -> {
+            sceneText(scene, lx, ly + 8.0, title, th.legendTextSize, true, th.axisTitle, AnchorStart, 0.0);
+            let n = vecLen(items);
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let k = cellGet(i);
+                let lbl = vecGetOr(items, k, "");
+                let y = ly + 26.0 + intToFloat(k) * 19.0;
+                let c = pickDiscreteColorNamed(palette, lbl, k);
+                sceneRect(scene, lx, y - 5.5, 11.0, 11.0, 2.5, c, transparent(), 0.0);
+                sceneText(scene, lx + 17.0, y, lbl, th.legendTextSize, false, th.axisText, AnchorStart, 0.0);
+                cellSet(i, k + 1)
+            };
+            ly + 30.0 + intToFloat(n) * 19.0
+        },
+        ColorGuideContinuous { colName: _, title, lo, hi, midpoint, palette } -> {
+            sceneText(scene, lx, ly + 8.0, title, th.legendTextSize, true, th.axisTitle, AnchorStart, 0.0);
+            let barH = if (availH > 150.0) 110.0 else if (availH > 80.0) availH - 36.0 else 56.0;
+            let steps = 28;
+            let segH = barH / intToFloat(steps);
+            let i = cellNew(0);
+            while (cellGet(i) < steps) {
+                let k = cellGet(i);
+                let t = 1.0 - intToFloat(k) / intToFloat(steps - 1);
+                let c = pickContinuousColor(palette, t);
+                sceneRect(scene, lx, ly + 22.0 + intToFloat(k) * segH, 14.0, segH + 0.6, 0.0, c, transparent(), 0.0);
+                cellSet(i, k + 1)
+            };
+            sceneRect(scene, lx, ly + 22.0, 14.0, barH, 0.0, transparent(), th.axisLine, 0.8);
+            sceneText(scene, lx + 20.0, ly + 26.0, fmtTick(hi), th.axisTextSize, false, th.axisText, AnchorStart, 0.0);
+            let midVal = match midpoint { Some(m) -> m, None -> (lo + hi) * 0.5 };
+            sceneText(scene, lx + 20.0, ly + 22.0 + barH * 0.5, fmtTick(midVal), th.axisTextSize, false, th.axisText, AnchorStart, 0.0);
+            sceneText(scene, lx + 20.0, ly + 18.0 + barH, fmtTick(lo), th.axisTextSize, false, th.axisText, AnchorStart, 0.0);
+            ly + 32.0 + barH
+        },
+    }
+
+def drawGuidesVertical(scene: PlotScene, th: Theme, guides: GuideBundle, lx: Float, ly0: Float, availH: Float): Void = {
+    let y1 = drawColorGuideVert(scene, th, guides.colorGuide, lx, ly0, availH);
+    let y2 = if (guides.sameColorFill) y1 else drawColorGuideVert(scene, th, guides.fillGuide, lx, y1, availH);
+    let y3 = match guides.sizeGuide {
+        SizeGuideNone -> y2,
+        SizeGuideActive { colName, lo, hi, rMin, rMax } -> {
+            sceneText(scene, lx, y2 + 8.0, colName, th.legendTextSize, true, th.axisTitle, AnchorStart, 0.0);
+            let midV = (lo + hi) * 0.5;
+            let rMid = (rMin + rMax) * 0.5;
+            let row0 = y2 + 28.0;
+            let row1 = row0 + maxF(18.0, rMid * 2.0 + 4.0);
+            let row2 = row1 + maxF(20.0, rMax * 2.0 + 4.0);
+            sceneCircle(scene, lx + rMax, row0, rMin, withAlpha(th.axisText, 0.65), transparent(), 0.0);
+            sceneText(scene, lx + rMax * 2.0 + 8.0, row0, fmtTick(lo), th.legendTextSize, false, th.axisText, AnchorStart, 0.0);
+            sceneCircle(scene, lx + rMax, row1, rMid, withAlpha(th.axisText, 0.65), transparent(), 0.0);
+            sceneText(scene, lx + rMax * 2.0 + 8.0, row1, fmtTick(midV), th.legendTextSize, false, th.axisText, AnchorStart, 0.0);
+            sceneCircle(scene, lx + rMax, row2, rMax, withAlpha(th.axisText, 0.65), transparent(), 0.0);
+            sceneText(scene, lx + rMax * 2.0 + 8.0, row2, fmtTick(hi), th.legendTextSize, false, th.axisText, AnchorStart, 0.0);
+            row2 + rMax + 14.0
+        },
+    };
+    let y4 = match guides.shapeGuide {
+        ShapeGuideNone -> y3,
+        ShapeGuideActive { colName, items } -> {
+            sceneText(scene, lx, y3 + 8.0, colName, th.legendTextSize, true, th.axisTitle, AnchorStart, 0.0);
+            let n = vecLen(items);
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let k = cellGet(i);
+                let y = y3 + 26.0 + intToFloat(k) * 19.0;
+                sceneMarker(scene, pickPointShape(k), lx + 6.0, y, 4.5, th.axisTitle);
+                sceneText(scene, lx + 17.0, y, vecGetOr(items, k, ""), th.legendTextSize, false, th.axisText, AnchorStart, 0.0);
+                cellSet(i, k + 1)
+            };
+            y3 + 30.0 + intToFloat(n) * 19.0
+        },
+    };
+    match guides.linetypeGuide {
+        LinetypeGuideNone -> (),
+        LinetypeGuideActive { colName, items } -> {
+            sceneText(scene, lx, y4 + 8.0, colName, th.legendTextSize, true, th.axisTitle, AnchorStart, 0.0);
+            let n = vecLen(items);
+            let i = cellNew(0);
+            while (cellGet(i) < n) {
+                let k = cellGet(i);
+                let y = y4 + 26.0 + intToFloat(k) * 19.0;
+                sceneLine(scene, lx, y, lx + 20.0, y, th.axisTitle, 2.0, pickLineStyle(k));
+                sceneText(scene, lx + 26.0, y, vecGetOr(items, k, ""), th.legendTextSize, false, th.axisText, AnchorStart, 0.0);
+                cellSet(i, k + 1)
+            }
+        },
+    }
+}
+
+def drawGuidesHorizontal(scene: PlotScene, th: Theme, guides: GuideBundle, lx: Float, ly: Float, availW: Float): Void = {
+    let primary = match guides.colorGuide { ColorGuideNone -> guides.fillGuide, g -> g };
+    match primary {
+        ColorGuideDiscrete { colName: _, title, items, palette } -> {
+            let curX = cellNew(lx);
+            if (strLen(title) > 0) {
+                sceneText(scene, cellGet(curX), ly + 12.0, title + ":", th.legendTextSize, true, th.axisTitle, AnchorStart, 0.0);
+                cellSet(curX, cellGet(curX) + estimateTextWidth(title + ":", th.legendTextSize, true) + 12.0)
+            } else ();
+            let n = vecLen(items);
+            let i = cellNew(0);
+            while (cellGet(i) < n && cellGet(curX) < lx + availW - 40.0) {
+                let k = cellGet(i);
+                let lbl = vecGetOr(items, k, "");
+                let c = pickDiscreteColorNamed(palette, lbl, k);
+                sceneRect(scene, cellGet(curX), ly + 6.5, 11.0, 11.0, 2.5, c, transparent(), 0.0);
+                sceneText(scene, cellGet(curX) + 15.0, ly + 12.0, lbl, th.legendTextSize, false, th.axisText, AnchorStart, 0.0);
+                cellSet(curX, cellGet(curX) + 26.0 + estimateTextWidth(lbl, th.legendTextSize, false));
+                cellSet(i, k + 1)
+            }
+        },
+        ColorGuideContinuous { colName: _, title, lo, hi, midpoint: _, palette } -> {
+            let barW = if (availW > 220.0) 140.0 else 90.0;
+            let tw = estimateTextWidth(title, th.legendTextSize, true);
+            sceneText(scene, lx, ly + 12.0, title, th.legendTextSize, true, th.axisTitle, AnchorStart, 0.0);
+            let bx = lx + tw + 10.0;
+            let loW = estimateTextWidth(fmtTick(lo), th.axisTextSize, false);
+            sceneText(scene, bx, ly + 12.0, fmtTick(lo), th.axisTextSize, false, th.axisText, AnchorStart, 0.0);
+            let sx = bx + loW + 6.0;
+            let steps = 24;
+            let segW = barW / intToFloat(steps);
+            let i = cellNew(0);
+            while (cellGet(i) < steps) {
+                let k = cellGet(i);
+                let t = intToFloat(k) / intToFloat(steps - 1);
+                sceneRect(scene, sx + intToFloat(k) * segW, ly + 6.0, segW + 0.6, 12.0, 0.0, pickContinuousColor(palette, t), transparent(), 0.0);
+                cellSet(i, k + 1)
+            };
+            sceneRect(scene, sx, ly + 6.0, barW, 12.0, 0.0, transparent(), th.axisLine, 0.8);
+            sceneText(scene, sx + barW + 6.0, ly + 12.0, fmtTick(hi), th.axisTextSize, false, th.axisText, AnchorStart, 0.0)
+        },
+        ColorGuideNone -> (),
+    }
+}
+
+// ---- CoordFixed Aspect Ratio Adjustment ----
+
+def applyFixedAspect(
+    coord: CoordSpec, xScale: AxisScale, yScale: AxisScale,
+    px: Float, py: Float, pw: Float, ph: Float
+): (Float, Float, Float, Float) = match coord {
+    CoordCartesian { flip, xLim: _, yLim: _, fixedRatio: Some(ratio) } -> {
+        let hSc = if (!flip) xScale else yScale;
+        let vSc = if (!flip) yScale else xScale;
+        match (hSc, vSc) {
+            (ScaleCont { lo: x0, hi: x1, ticks: _, trans: _, fmt: _ }, ScaleCont { lo: y0, hi: y1, ticks: _, trans: _, fmt: _ }) -> {
+                let dx = abs(x1 - x0);
+                let dy = abs(y1 - y0);
+                if (dx > 1.0e-12 && dy > 1.0e-12 && ratio > 1.0e-6) {
+                    let targetHOverW = (dy / dx) * ratio;
+                    let curHOverW = ph / maxF(pw, 1.0);
+                    if (curHOverW > targetHOverW) {
+                        let newH = pw * targetHOverW;
+                        (px, py + (ph - newH) * 0.5, pw, newH)
+                    } else {
+                        let newW = ph / targetHOverW;
+                        (px + (pw - newW) * 0.5, py, newW, ph)
+                    }
+                } else (px, py, pw, ph)
+            },
+            _ -> (px, py, pw, ph),
+        }
+    },
+    _ -> (px, py, pw, ph),
+}
+
+// ---- Render a Single Plot into Sub-Box (ox, oy, w, h) ----
+
+def renderSinglePlot(
+    scene: PlotScene, spec: PlotSpec, ox: Float, oy: Float, w: Float, h: Float, padOv: PadOverride
+): Void = {
+    let th = spec.theme;
+    sceneRect(scene, ox, oy, w, h, 0.0, th.bg, transparent(), 0.0);
+
+    let guides = buildGuides(spec);
+    let globalFlt = noFacetFilter();
+    let globalX = computeXScale(spec, globalFlt);
+    let globalY = computeYScale(spec, globalFlt);
+    let globalSecY = computeSecYScale(spec, globalFlt, globalY);
+
+    let suppressLeg = padOv.suppressLegend || !spec.showLegend;
+    let m = computeSingleMargins(spec, globalX, globalY, globalSecY, guides, w, suppressLeg);
+    let leftPad = maxF(m.left, padOv.minLeft);
+    let rightPad = maxF(m.right, padOv.minRight);
+    let topPad = maxF(m.top, padOv.minTop);
+    let botPad = maxF(m.bottom, padOv.minBottom);
+
+    // Title & subtitle
+    let hasTitle = match spec.labels.title { Some(_) -> true, None -> false };
+    match spec.labels.title {
+        Some(t) -> sceneText(scene, ox + leftPad, oy + 16.0, t, th.titleSize, true, th.titleColor, AnchorStart, 0.0),
+        None -> (),
+    };
+    match spec.labels.subtitle {
+        Some(st) -> sceneText(scene, ox + leftPad, oy + (if (hasTitle) 16.0 + th.titleSize + 6.0 else 16.0), st, th.subtitleSize, false, th.subtitleColor, AnchorStart, 0.0),
+        None -> (),
+    };
+
+    let rawAreaX = ox + leftPad;
+    let rawAreaY = oy + topPad;
+    let rawAreaW = maxF(40.0, w - leftPad - rightPad);
+    let rawAreaH = maxF(40.0, h - topPad - botPad);
+
+    let (areaX, areaY, areaW, areaH) = applyFixedAspect(spec.coord, globalX, globalY, rawAreaX, rawAreaY, rawAreaW, rawAreaH);
+
+    let flip = match spec.coord {
+        CoordCartesian { flip: fl, xLim: _, yLim: _, fixedRatio: _ } -> fl,
+        _ -> false,
+    };
+
+    match spec.coord {
+        CoordPolar { thetaY, innerRadius, startAngle } -> {
+            renderPolarPanel(scene, spec, globalFlt, guides, thetaY, innerRadius, startAngle, areaX, areaY, areaW, areaH)
+        },
+        CoordCartesian { flip: _, xLim: _, yLim: _, fixedRatio: _ } -> match spec.facet {
+            FacetNone -> {
+                drawPanelAxes(scene, th, flip, globalX, globalY, globalSecY, spec.secY,
+                    areaX, areaY, areaW, areaH, true, true, true, m.xAngle, m.xStride);
+                sceneClipPush(scene, areaX, areaY, areaW, areaH);
+                renderLayersRec(scene, spec, spec.layers, 0, globalFlt, globalX, globalY, globalSecY, guides, areaX, areaY, areaW, areaH);
+                sceneClipPop(scene)
+            },
+            FacetWrap { col: fcol, ncol: reqCols, scales: fscales } -> {
+                let fVals = match colToStrings(spec.frame, fcol) {
+                    Some(arr) -> distinctStrings(arr, spec.frame.numRows),
+                    None -> { let v = vecNew(); vecPush(v, "all"); v },
+                };
+                let nPanels = vecLen(fVals);
+                let ncols = if (reqCols > 0) (if (reqCols > nPanels) nPanels else reqCols) else if (nPanels <= 3) nPanels else 2;
+                let nrows = (nPanels + ncols - 1) / ncols;
+                let gapX = th.panelSpacingX;
+                let gapY = th.panelSpacingY;
+                let stripH = 22.0;
+                let cellW = (areaW - intToFloat(ncols - 1) * gapX) / intToFloat(ncols);
+                let cellH = (areaH - intToFloat(nrows - 1) * gapY) / intToFloat(nrows);
+                let panelH = maxF(20.0, cellH - stripH);
+                let freeX = match fscales { FacetFreeX -> true, FacetFree -> true, _ -> false };
+                let freeY = match fscales { FacetFreeY -> true, FacetFree -> true, _ -> false };
+
+                let pIdx = cellNew(0);
+                while (cellGet(pIdx) < nPanels) {
+                    let k = cellGet(pIdx);
+                    let r = k / ncols;
+                    let c = k % ncols;
+                    let fv = vecGetOr(fVals, k, "");
+                    let subFlt = MkFacetFilter { col1: Some(fcol), val1: fv, col2: None, val2: "" };
+                    let px = areaX + intToFloat(c) * (cellW + gapX);
+                    let sy = areaY + intToFloat(r) * (cellH + gapY);
+                    let py = sy + stripH;
+
+                    sceneRect(scene, px, sy, cellW, stripH, 2.0, th.stripBg, th.panelBorder, 0.8);
+                    sceneText(scene, px + cellW * 0.5, sy + stripH * 0.5, fv, th.stripTextSize, true, th.stripText, AnchorMiddle, 0.0);
+
+                    let xs = if (freeX) computeXScale(spec, subFlt) else globalX;
+                    let ys = if (freeY) computeYScale(spec, subFlt) else globalY;
+                    let secYs = if (freeY) computeSecYScale(spec, subFlt, ys) else globalSecY;
+                    let showX = freeX || (r == nrows - 1) || (k + ncols >= nPanels);
+                    let showY = freeY || (c == 0);
+                    let showSec = (c == ncols - 1);
+                    drawPanelAxes(scene, th, flip, xs, ys, secYs, spec.secY, px, py, cellW, panelH, showX, showY, showSec, m.xAngle, m.xStride);
+                    sceneClipPush(scene, px, py, cellW, panelH);
+                    renderLayersRec(scene, spec, spec.layers, 0, subFlt, xs, ys, secYs, guides, px, py, cellW, panelH);
+                    sceneClipPop(scene);
+                    cellSet(pIdx, k + 1)
+                }
+            },
+            FacetGrid { rowCol, colCol, scales: fscales } -> {
+                let rowVals = match colToStrings(spec.frame, rowCol) {
+                    Some(arr) -> distinctStrings(arr, spec.frame.numRows),
+                    None -> { let v = vecNew(); vecPush(v, "all"); v },
+                };
+                let colVals = match colToStrings(spec.frame, colCol) {
+                    Some(arr) -> distinctStrings(arr, spec.frame.numRows),
+                    None -> { let v = vecNew(); vecPush(v, "all"); v },
+                };
+                let nrows = if (vecLen(rowVals) < 1) 1 else vecLen(rowVals);
+                let ncols = if (vecLen(colVals) < 1) 1 else vecLen(colVals);
+                let gapX = th.panelSpacingX;
+                let gapY = th.panelSpacingY * 0.65;
+                let topStripH = 22.0;
+                let rightStripW = 22.0;
+                let cellW = (areaW - intToFloat(ncols - 1) * gapX) / intToFloat(ncols);
+                let cellH = (areaH - topStripH - intToFloat(nrows - 1) * gapY) / intToFloat(nrows);
+                let freeX = match fscales { FacetFreeX -> true, FacetFree -> true, _ -> false };
+                let freeY = match fscales { FacetFreeY -> true, FacetFree -> true, _ -> false };
+
+                // Column strips along the top
+                let ci0 = cellNew(0);
+                while (cellGet(ci0) < ncols) {
+                    let c = cellGet(ci0);
+                    let px = areaX + intToFloat(c) * (cellW + gapX);
+                    sceneRect(scene, px, areaY, cellW, topStripH, 2.0, th.stripBg, th.panelBorder, 0.8);
+                    sceneText(scene, px + cellW * 0.5, areaY + topStripH * 0.5, vecGetOr(colVals, c, ""), th.stripTextSize, true, th.stripText, AnchorMiddle, 0.0);
+                    cellSet(ci0, c + 1)
+                };
+
+                // Grid cells + right-edge row strips
+                let ri = cellNew(0);
+                while (cellGet(ri) < nrows) {
+                    let r = cellGet(ri);
+                    let rv = vecGetOr(rowVals, r, "");
+                    let py = areaY + topStripH + 4.0 + intToFloat(r) * (cellH + gapY);
+                    let rowStripX = areaX + areaW + 4.0;
+                    sceneRect(scene, rowStripX, py, rightStripW, cellH, 2.0, th.stripBg, th.panelBorder, 0.8);
+                    sceneText(scene, rowStripX + rightStripW * 0.5, py + cellH * 0.5, rv, th.stripTextSize, true, th.stripText, AnchorMiddle, 90.0);
+
+                    let ci = cellNew(0);
+                    while (cellGet(ci) < ncols) {
+                        let c = cellGet(ci);
+                        let cv = vecGetOr(colVals, c, "");
+                        let px = areaX + intToFloat(c) * (cellW + gapX);
+                        let subFlt = MkFacetFilter { col1: Some(rowCol), val1: rv, col2: Some(colCol), val2: cv };
+                        let xs = if (freeX) computeXScale(spec, subFlt) else globalX;
+                        let ys = if (freeY) computeYScale(spec, subFlt) else globalY;
+                        let secYs = if (freeY) computeSecYScale(spec, subFlt, ys) else globalSecY;
+                        let showX = freeX || (r == nrows - 1);
+                        let showY = freeY || (c == 0);
+                        drawPanelAxes(scene, th, flip, xs, ys, secYs, spec.secY, px, py, cellW, cellH, showX, showY, false, m.xAngle, m.xStride);
+                        sceneClipPush(scene, px, py, cellW, cellH);
+                        renderLayersRec(scene, spec, spec.layers, 0, subFlt, xs, ys, secYs, guides, px, py, cellW, cellH);
+                        sceneClipPop(scene);
+                        cellSet(ci, c + 1)
+                    };
+                    cellSet(ri, r + 1)
+                }
+            },
+        },
+    };
+
+    // Axis titles (Cartesian only)
+    let isPolar = match spec.coord { CoordPolar { thetaY: _, innerRadius: _, startAngle: _ } -> true, _ -> false };
+    if (!isPolar) {
+        let (xTitle, yTitle) = resolveAxisTitles(spec);
+        let hasCap = match spec.labels.caption { Some(_) -> true, None -> false };
+        let botLegH = match th.legendPosition { LegendBottom -> if (!suppressLeg) m.legendH else 0.0, _ -> 0.0 };
+        if (strLen(xTitle) > 0) {
+            let xTitleY = oy + h - (if (hasCap) 26.0 else 14.0) - botLegH;
+            sceneText(scene, areaX + areaW * 0.5, xTitleY, xTitle, th.axisTitleSize, true, th.axisTitle, AnchorMiddle, 0.0)
+        } else ();
+        if (strLen(yTitle) > 0) {
+            let leftLegW = match th.legendPosition { LegendLeft -> if (!suppressLeg) m.legendW else 0.0, _ -> 0.0 };
+            sceneText(scene, ox + leftLegW + 14.0, areaY + areaH * 0.5, yTitle, th.axisTitleSize, true, th.axisTitle, AnchorMiddle, -90.0)
+        } else ();
+        // Secondary Y axis title
+        match globalSecY {
+            Some(_) -> {
+                let (secLbl, secCol) = match spec.secY {
+                    SecAxisLinear { scale: _, offset: _, label, fmt: _, color } -> (label, match color { Some(c) -> c, None -> th.axisTitle }),
+                    SecAxisAuto { label, fmt: _, color } -> (label, match color { Some(c) -> c, None -> th.axisTitle }),
+                    SecAxisNone -> ("", th.axisTitle),
+                };
+                if (strLen(secLbl) > 0 && !flip) {
+                    sceneText(scene, areaX + areaW + m.secYPad - 8.0, areaY + areaH * 0.5, secLbl, th.axisTitleSize, true, secCol, AnchorMiddle, 90.0)
+                } else ()
+            },
+            None -> (),
+        }
+    } else ();
+
+    // Caption (bottom-right)
+    match spec.labels.caption {
+        Some(cap) -> sceneText(scene, ox + w - 16.0, oy + h - 10.0, cap, th.captionSize, false, th.captionColor, AnchorEnd, 0.0),
+        None -> (),
+    };
+
+    // Legend
+    if (!suppressLeg && hasAnyLegend(guides, spec.showLegend, th.legendPosition)) {
+        match th.legendPosition {
+            LegendRight -> drawGuidesVertical(scene, th, guides, areaX + areaW + m.secYPad + 16.0, areaY, areaH),
+            LegendLeft -> drawGuidesVertical(scene, th, guides, ox + 10.0, areaY, areaH),
+            LegendTop -> drawGuidesHorizontal(scene, th, guides, areaX, areaY - m.legendH + 4.0, areaW),
+            LegendBottom -> {
+                let hasCap = match spec.labels.caption { Some(_) -> true, None -> false };
+                drawGuidesHorizontal(scene, th, guides, areaX, oy + h - m.legendH - (if (hasCap) 16.0 else 4.0), areaW)
+            },
+            LegendNonePos -> (),
+        }
+    } else ()
+}
+
+// ---- Patchwork Helpers: Weights, Alignment & Collected Guides ----
+
+def firstThemeOf(p: Plot): Theme = match p {
+    SinglePlot(spec) -> spec.theme,
+    HStack { plots: Cons(h, _), weights: _, collectGuides: _, title: _, subtitle: _, caption: _ } -> firstThemeOf(h),
+    VStack { plots: Cons(h, _), weights: _, collectGuides: _, title: _, subtitle: _, caption: _ } -> firstThemeOf(h),
+    _ -> themeMinimal(),
+}
+
+def firstGuidesOfList(ps: List Plot): Option (GuideBundle, Theme) = match ps {
+    Nil -> None,
+    Cons(p, rest) -> match firstGuidesOf(p) {
+        Some(r) -> Some(r),
+        None -> firstGuidesOfList(rest),
+    },
+}
+
+def firstGuidesOf(p: Plot): Option (GuideBundle, Theme) = match p {
+    SinglePlot(spec) -> {
+        let g = buildGuides(spec);
+        if (hasAnyLegend(g, spec.showLegend, spec.theme.legendPosition)) Some((g, spec.theme)) else None
+    },
+    HStack { plots, weights: _, collectGuides: _, title: _, subtitle: _, caption: _ } -> firstGuidesOfList(plots),
+    VStack { plots, weights: _, collectGuides: _, title: _, subtitle: _, caption: _ } -> firstGuidesOfList(plots),
+}
+
+def weightSum(ws: List Float, n: Int, idx: Int): Float =
+    if (idx >= n) 0.0
+    else {
+        let w = match listNth(ws, idx) { Some(v) -> if (v > 0.0) v else 1.0, None -> 1.0 };
+        w + weightSum(ws, n, idx + 1)
+    }
+
+def getWeightFrac(weightsOpt: Option (List Float), n: Int, idx: Int): Float =
+    if (n <= 0) 1.0
+    else match weightsOpt {
+        None -> 1.0 / intToFloat(n),
+        Some(ws) -> {
+            let tot = weightSum(ws, n, 0);
+            let w = match listNth(ws, idx) { Some(v) -> if (v > 0.0) v else 1.0, None -> 1.0 };
+            if (tot > 0.0) w / tot else 1.0 / intToFloat(n)
+        },
+    }
+
+// Compute max left/right margins across vertically stacked SinglePlots so their panel edges align!
+def scanVAlignPads(ps: List Plot, w: Float, suppressLeg: Bool, accL: Float, accR: Float): (Float, Float) =
+    match ps {
+        Nil -> (accL, accR),
+        Cons(p, rest) -> match p {
+            SinglePlot(spec) -> {
+                let g = buildGuides(spec);
+                let flt = noFacetFilter();
+                let xs = computeXScale(spec, flt);
+                let ys = computeYScale(spec, flt);
+                let sy = computeSecYScale(spec, flt, ys);
+                let m = computeSingleMargins(spec, xs, ys, sy, g, w, suppressLeg || !spec.showLegend);
+                scanVAlignPads(rest, w, suppressLeg, maxF(accL, m.left), maxF(accR, m.right))
+            },
+            _ -> scanVAlignPads(rest, w, suppressLeg, accL, accR),
+        },
+    }
+
+// Compute max top/bottom margins across horizontally adjacent SinglePlots so their panel tops/bottoms align!
+def scanHAlignPads(ps: List Plot, cellW: Float, suppressLeg: Bool, accT: Float, accB: Float): (Float, Float) =
+    match ps {
+        Nil -> (accT, accB),
+        Cons(p, rest) -> match p {
+            SinglePlot(spec) -> {
+                let g = buildGuides(spec);
+                let flt = noFacetFilter();
+                let xs = computeXScale(spec, flt);
+                let ys = computeYScale(spec, flt);
+                let sy = computeSecYScale(spec, flt, ys);
+                let m = computeSingleMargins(spec, xs, ys, sy, g, cellW, suppressLeg || !spec.showLegend);
+                scanHAlignPads(rest, cellW, suppressLeg, maxF(accT, m.top), maxF(accB, m.bottom))
+            },
+            _ -> scanHAlignPads(rest, cellW, suppressLeg, accT, accB),
+        },
+    }
+
+def renderHStackRec(
+    scene: PlotScene, ps: List Plot, weightsOpt: Option (List Float),
+    ox: Float, oy: Float, totalW: Float, h: Float, n: Int, idx: Int, curX: Float, padOv: PadOverride
+): Void = match ps {
+    Nil -> (),
+    Cons(p, rest) -> {
+        let cw = totalW * getWeightFrac(weightsOpt, n, idx);
+        renderPlotInto(scene, p, curX, oy, cw, h, padOv);
+        renderHStackRec(scene, rest, weightsOpt, ox, oy, totalW, h, n, idx + 1, curX + cw, padOv)
+    },
+}
+
+def renderVStackRec(
+    scene: PlotScene, ps: List Plot, weightsOpt: Option (List Float),
+    ox: Float, oy: Float, w: Float, totalH: Float, n: Int, idx: Int, curY: Float, padOv: PadOverride
+): Void = match ps {
+    Nil -> (),
+    Cons(p, rest) -> {
+        let ch = totalH * getWeightFrac(weightsOpt, n, idx);
+        renderPlotInto(scene, p, ox, curY, w, ch, padOv);
+        renderVStackRec(scene, rest, weightsOpt, ox, oy, w, totalH, n, idx + 1, curY + ch, padOv)
+    },
+}
+
+def renderPlotInto(scene: PlotScene, p: Plot, ox: Float, oy: Float, w: Float, h: Float, padOv: PadOverride): Void =
+    match p {
+        SinglePlot(spec) -> renderSinglePlot(scene, spec, ox, oy, w, h, padOv),
+        HStack { plots, weights, collectGuides, title, subtitle, caption } -> {
+            let th = firstThemeOf(p);
+            sceneRect(scene, ox, oy, w, h, 0.0, th.bg, transparent(), 0.0);
+            let hasT = match title { Some(_) -> true, None -> false };
+            let hasS = match subtitle { Some(_) -> true, None -> false };
+            let hasC = match caption { Some(_) -> true, None -> false };
+            let headerH = (if (hasT) th.titleSize + 12.0 else 0.0) + (if (hasS) th.subtitleSize + 8.0 else 0.0);
+            let footerH = if (hasC) 20.0 else 0.0;
+            let collectedOpt = if (collectGuides) firstGuidesOf(p) else None;
+            let guideW = match collectedOpt {
+                Some((g, gth)) -> { let (gw, _) = measureGuidesSize(g, true, gth); gw + 10.0 },
+                None -> 0.0,
+            };
+            match title {
+                Some(t) -> sceneText(scene, ox + 20.0, oy + 16.0, t, th.titleSize + 1.5, true, th.titleColor, AnchorStart, 0.0),
+                None -> (),
+            };
+            match subtitle {
+                Some(st) -> sceneText(scene, ox + 20.0, oy + (if (hasT) 18.0 + th.titleSize + 6.0 else 16.0), st, th.subtitleSize, false, th.subtitleColor, AnchorStart, 0.0),
+                None -> (),
+            };
+            let n = listLen(plots);
+            let innerW = maxF(40.0, w - guideW);
+            let innerH = maxF(40.0, h - headerH - footerH);
+            let supLeg = padOv.suppressLegend || collectGuides;
+            let (alignT, alignB) = scanHAlignPads(plots, innerW / intToFloat(if (n < 1) 1 else n), supLeg, padOv.minTop, padOv.minBottom);
+            let childPad = MkPadOverride {
+                minLeft: padOv.minLeft, minRight: padOv.minRight,
+                minTop: alignT, minBottom: alignB, suppressLegend: supLeg,
+            };
+            if (n > 0) renderHStackRec(scene, plots, weights, ox, oy + headerH, innerW, innerH, n, 0, ox, childPad) else ();
+            match collectedOpt {
+                Some((g, gth)) -> drawGuidesVertical(scene, gth, g, ox + innerW + 8.0, oy + headerH + 24.0, innerH - 32.0),
+                None -> (),
+            };
+            match caption {
+                Some(cap) -> sceneText(scene, ox + w - 16.0, oy + h - 10.0, cap, th.captionSize, false, th.captionColor, AnchorEnd, 0.0),
+                None -> (),
+            }
+        },
+        VStack { plots, weights, collectGuides, title, subtitle, caption } -> {
+            let th = firstThemeOf(p);
+            sceneRect(scene, ox, oy, w, h, 0.0, th.bg, transparent(), 0.0);
+            let hasT = match title { Some(_) -> true, None -> false };
+            let hasS = match subtitle { Some(_) -> true, None -> false };
+            let hasC = match caption { Some(_) -> true, None -> false };
+            let headerH = (if (hasT) th.titleSize + 12.0 else 0.0) + (if (hasS) th.subtitleSize + 8.0 else 0.0);
+            let footerH = if (hasC) 20.0 else 0.0;
+            let collectedOpt = if (collectGuides) firstGuidesOf(p) else None;
+            let guideW = match collectedOpt {
+                Some((g, gth)) -> { let (gw, _) = measureGuidesSize(g, true, gth); gw + 10.0 },
+                None -> 0.0,
+            };
+            match title {
+                Some(t) -> sceneText(scene, ox + 20.0, oy + 16.0, t, th.titleSize + 1.5, true, th.titleColor, AnchorStart, 0.0),
+                None -> (),
+            };
+            match subtitle {
+                Some(st) -> sceneText(scene, ox + 20.0, oy + (if (hasT) 18.0 + th.titleSize + 6.0 else 16.0), st, th.subtitleSize, false, th.subtitleColor, AnchorStart, 0.0),
+                None -> (),
+            };
+            let n = listLen(plots);
+            let innerW = maxF(40.0, w - guideW);
+            let innerH = maxF(40.0, h - headerH - footerH);
+            let supLeg = padOv.suppressLegend || collectGuides;
+            let (alignL, alignR) = scanVAlignPads(plots, innerW, supLeg, padOv.minLeft, padOv.minRight);
+            let childPad = MkPadOverride {
+                minLeft: alignL, minRight: alignR,
+                minTop: padOv.minTop, minBottom: padOv.minBottom, suppressLegend: supLeg,
+            };
+            if (n > 0) renderVStackRec(scene, plots, weights, ox, oy + headerH, innerW, innerH, n, 0, oy + headerH, childPad) else ();
+            match collectedOpt {
+                Some((g, gth)) -> drawGuidesVertical(scene, gth, g, ox + innerW + 8.0, oy + headerH + 24.0, innerH - 32.0),
+                None -> (),
+            };
+            match caption {
+                Some(cap) -> sceneText(scene, ox + w - 16.0, oy + h - 10.0, cap, th.captionSize, false, th.captionColor, AnchorEnd, 0.0),
+                None -> (),
+            }
+        },
+    }
+
+pub def renderPlot(p: Plot, width: Float, height: Float): PlotScene = {
+    let scene = sceneNew(width, height);
+    renderPlotInto(scene, p, 0.0, 0.0, width, height, noPadOverride());
+    scene
+}

@@ -1,0 +1,257 @@
+// Platform-agnostic 2D Scene Graph IR (`plot.scene`).
+// Shared identically by the pure-Geisha SVG backend, macOS CoreGraphics PNG backend,
+// and pure-C Linux software PNG rasterizer. Uses `Vec Point2` for O(1) iterative drawing.
+
+use std.vec.{Vec, vecNew, vecPush}
+use std.math.{sqrt}
+use plot.color.{Color, transparent}
+
+pub data TextAnchor {
+    AnchorStart,
+    AnchorMiddle,
+    AnchorEnd,
+}
+
+pub data LineStyle {
+    LineSolid,
+    LineDashed,
+    LineDotted,
+    LineDotDash,
+}
+
+pub data PointShape {
+    ShapeCircle,
+    ShapeSquare,
+    ShapeTriangle,
+    ShapeDiamond,
+    ShapeCross,
+    ShapePlus,
+    ShapeOpenCircle,
+}
+
+pub def pickPointShape(idx: Int): PointShape = {
+    let k = idx % 7;
+    let i = if (k < 0) k + 7 else k;
+    if (i == 0) ShapeCircle
+    else if (i == 1) ShapeTriangle
+    else if (i == 2) ShapeSquare
+    else if (i == 3) ShapeDiamond
+    else if (i == 4) ShapeCross
+    else if (i == 5) ShapePlus
+    else ShapeOpenCircle
+}
+
+pub def pickLineStyle(idx: Int): LineStyle = {
+    let k = idx % 4;
+    let i = if (k < 0) k + 4 else k;
+    if (i == 0) LineSolid
+    else if (i == 1) LineDashed
+    else if (i == 2) LineDotted
+    else LineDotDash
+}
+
+pub def lineStyleCode(ls: LineStyle): Int = match ls {
+    LineSolid -> 0,
+    LineDashed -> 1,
+    LineDotted -> 2,
+    LineDotDash -> 3,
+}
+
+pub data Point2 {
+    Pt(Float, Float),
+}
+
+pub data DrawCmd {
+    CmdRect {
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        rx: Float,
+        fill: Color,
+        stroke: Color,
+        strokeWidth: Float,
+    },
+    CmdCircle {
+        cx: Float,
+        cy: Float,
+        r: Float,
+        fill: Color,
+        stroke: Color,
+        strokeWidth: Float,
+    },
+    CmdLine {
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        stroke: Color,
+        strokeWidth: Float,
+        lineStyle: LineStyle,
+    },
+    CmdPolyline {
+        pts: Vec Point2,
+        stroke: Color,
+        strokeWidth: Float,
+        lineStyle: LineStyle,
+    },
+    CmdPolygon {
+        pts: Vec Point2,
+        fill: Color,
+        stroke: Color,
+        strokeWidth: Float,
+    },
+    CmdText {
+        x: Float,
+        y: Float,
+        text: String,
+        size: Float,
+        bold: Bool,
+        color: Color,
+        anchor: TextAnchor,
+        rotateDeg: Float,
+    },
+    CmdClipPush {
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+    },
+    CmdClipPop,
+}
+
+pub data PlotScene {
+    MkScene {
+        width: Float,
+        height: Float,
+        cmds: Vec DrawCmd,
+    },
+}
+
+pub def sceneNew(width: Float, height: Float): PlotScene =
+    MkScene { width: width, height: height, cmds: vecNew() }
+
+pub def scenePush(s: PlotScene, cmd: DrawCmd): Void =
+    vecPush(s.cmds, cmd)
+
+pub def sceneRect(
+    s: PlotScene, x: Float, y: Float, w: Float, h: Float,
+    rx: Float, fill: Color, stroke: Color, strokeWidth: Float
+): Void =
+    scenePush(s, CmdRect {
+        x: x, y: y, w: w, h: h, rx: rx,
+        fill: fill, stroke: stroke, strokeWidth: strokeWidth,
+    })
+
+pub def sceneCircle(
+    s: PlotScene, cx: Float, cy: Float, r: Float,
+    fill: Color, stroke: Color, strokeWidth: Float
+): Void =
+    scenePush(s, CmdCircle {
+        cx: cx, cy: cy, r: r,
+        fill: fill, stroke: stroke, strokeWidth: strokeWidth,
+    })
+
+pub def sceneLine(
+    s: PlotScene, x1: Float, y1: Float, x2: Float, y2: Float,
+    stroke: Color, strokeWidth: Float, ls: LineStyle
+): Void =
+    scenePush(s, CmdLine {
+        x1: x1, y1: y1, x2: x2, y2: y2,
+        stroke: stroke, strokeWidth: strokeWidth, lineStyle: ls,
+    })
+
+pub def scenePolyline(
+    s: PlotScene, pts: Vec Point2,
+    stroke: Color, strokeWidth: Float, ls: LineStyle
+): Void =
+    scenePush(s, CmdPolyline {
+        pts: pts, stroke: stroke, strokeWidth: strokeWidth, lineStyle: ls,
+    })
+
+pub def scenePolygon(
+    s: PlotScene, pts: Vec Point2,
+    fill: Color, stroke: Color, strokeWidth: Float
+): Void =
+    scenePush(s, CmdPolygon {
+        pts: pts, fill: fill, stroke: stroke, strokeWidth: strokeWidth,
+    })
+
+pub def sceneText(
+    s: PlotScene, x: Float, y: Float, text: String,
+    size: Float, bold: Bool, color: Color, anchor: TextAnchor, rotateDeg: Float
+): Void =
+    scenePush(s, CmdText {
+        x: x, y: y, text: text, size: size, bold: bold,
+        color: color, anchor: anchor, rotateDeg: rotateDeg,
+    })
+
+pub def sceneClipPush(s: PlotScene, x: Float, y: Float, w: Float, h: Float): Void =
+    scenePush(s, CmdClipPush { x: x, y: y, w: w, h: h })
+
+pub def sceneClipPop(s: PlotScene): Void =
+    scenePush(s, CmdClipPop)
+
+/// Emit any of the 7 point shapes using backend-independent scene primitives.
+pub def sceneMarker(
+    s: PlotScene, shape: PointShape, cx: Float, cy: Float, r: Float, col: Color
+): Void = match shape {
+    ShapeCircle -> sceneCircle(s, cx, cy, r, col, transparent(), 0.0),
+    ShapeOpenCircle -> sceneCircle(s, cx, cy, r, transparent(), col, 1.5),
+    ShapeSquare -> {
+        let d = r * 0.92;
+        sceneRect(s, cx - d, cy - d, d * 2.0, d * 2.0, 0.0, col, transparent(), 0.0)
+    },
+    ShapeTriangle -> {
+        let pts = vecNew();
+        vecPush(pts, Pt(cx, cy - r * 1.18));
+        vecPush(pts, Pt(cx - r * 1.08, cy + r * 0.85));
+        vecPush(pts, Pt(cx + r * 1.08, cy + r * 0.85));
+        scenePolygon(s, pts, col, transparent(), 0.0)
+    },
+    ShapeDiamond -> {
+        let pts = vecNew();
+        let d = r * 1.18;
+        vecPush(pts, Pt(cx, cy - d));
+        vecPush(pts, Pt(cx + d, cy));
+        vecPush(pts, Pt(cx, cy + d));
+        vecPush(pts, Pt(cx - d, cy));
+        scenePolygon(s, pts, col, transparent(), 0.0)
+    },
+    ShapeCross -> {
+        let d = r * 0.9;
+        let sw = if (r * 0.45 > 1.4) r * 0.45 else 1.4;
+        sceneLine(s, cx - d, cy - d, cx + d, cy + d, col, sw, LineSolid);
+        sceneLine(s, cx - d, cy + d, cx + d, cy - d, col, sw, LineSolid)
+    },
+    ShapePlus -> {
+        let d = r * 1.05;
+        let sw = if (r * 0.45 > 1.4) r * 0.45 else 1.4;
+        sceneLine(s, cx - d, cy, cx + d, cy, col, sw, LineSolid);
+        sceneLine(s, cx, cy - d, cx, cy + d, col, sw, LineSolid)
+    },
+}
+
+/// Emit a filled arrowhead at `(x2, y2)` pointing along `(x1, y1) -> (x2, y2)`.
+pub def sceneArrowHead(
+    s: PlotScene, x1: Float, y1: Float, x2: Float, y2: Float, headLen: Float, col: Color
+): Void = {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let len = sqrt(dx * dx + dy * dy);
+    if (len > 1.0e-6) {
+        let ux = dx / len;
+        let uy = dy / len;
+        let px = 0.0 - uy;
+        let py = ux;
+        let hl = if (headLen > len * 0.5) len * 0.5 else headLen;
+        let hw = hl * 0.48;
+        let bx = x2 - ux * hl;
+        let by = y2 - uy * hl;
+        let pts = vecNew();
+        vecPush(pts, Pt(x2, y2));
+        vecPush(pts, Pt(bx + px * hw, by + py * hw));
+        vecPush(pts, Pt(bx - px * hw, by - py * hw));
+        scenePolygon(s, pts, col, transparent(), 0.0)
+    } else ()
+}

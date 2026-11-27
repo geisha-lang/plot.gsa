@@ -1,0 +1,428 @@
+// Zero-dependency columnar table, calendar math & `PlotSource` concept (`plot.table`).
+// Pure Geisha — works identically on native, wasm32, and iOS without DuckDB or C deps.
+
+use std.option.{Option, Some, None}
+use std.list.{listLen}
+use std.str.{intToStr, i64ToStr, boolToStr}
+use std.math.{floor, abs}
+
+// ---- NaN / Inf / Finiteness Helpers (Geisha IEEE-754 ordered-eq safe) ----
+
+/// Return an IEEE-754 quiet NaN.
+pub def nanVal(): Float = 0.0 / 0.0
+
+/// Return true if `x` is NaN (safe under Geisha's ordered `fcmp oeq`).
+pub def isNan(x: Float): Bool = !(x == x)
+
+/// Return true if `x` is `+Inf` or `-Inf`.
+pub def isInf(x: Float): Bool = !isNan(x) && !((x - x) == 0.0)
+
+/// Return true if `x` is neither NaN nor infinite.
+pub def isFinite(x: Float): Bool = !isNan(x) && ((x - x) == 0.0)
+
+// ---- Columnar Table Representation ----
+
+/// Typed column inside a `PlotTable`.
+pub data PlotCol {
+    /// 64-bit floating-point column (NaN represents missing).
+    ColFloat(String, MutArray Float),
+    /// 64-bit signed integer column.
+    ColInt(String, MutArray Int64),
+    /// UTF-8 categorical / text column.
+    ColStr(String, MutArray String),
+    /// Boolean flag column.
+    ColBool(String, MutArray Bool),
+    /// Unix epoch timestamp in seconds (UTC, supports fractional seconds).
+    ColTime(String, MutArray Float),
+}
+
+/// Lightweight zero-dependency columnar table for `plot.gsa`.
+pub data PlotTable {
+    MkPlotTable {
+        numRows: Int,
+        cols: List PlotCol,
+    },
+}
+
+/// Return the column's name.
+pub def plotColName(c: PlotCol): String = match c {
+    ColFloat(n, _) -> n,
+    ColInt(n, _) -> n,
+    ColStr(n, _) -> n,
+    ColBool(n, _) -> n,
+    ColTime(n, _) -> n,
+}
+
+/// Return the column's element count.
+pub def plotColLen(c: PlotCol): Int = match c {
+    ColFloat(_, a) -> arrayLen(a),
+    ColInt(_, a) -> arrayLen(a),
+    ColStr(_, a) -> arrayLen(a),
+    ColBool(_, a) -> arrayLen(a),
+    ColTime(_, a) -> arrayLen(a),
+}
+
+/// Construct an empty `PlotTable`.
+pub def emptyTable(): PlotTable = MkPlotTable { numRows: 0, cols: Nil }
+
+def minColRows(cols: List PlotCol, acc: Int): Int = match cols {
+    Nil -> acc,
+    Cons(c, rest) -> {
+        let l = plotColLen(c);
+        let next = if (l < acc) l else acc;
+        minColRows(rest, next)
+    },
+}
+
+/// Construct a `PlotTable` from columns; `numRows` is the minimum column length (0 if empty).
+pub def tableFromCols(cols: List PlotCol): PlotTable = match cols {
+    Nil -> emptyTable(),
+    Cons(first, rest) -> MkPlotTable {
+        numRows: minColRows(rest, plotColLen(first)),
+        cols: cols,
+    },
+}
+
+/// Number of rows in a `PlotTable`.
+pub def tableRowCount(t: PlotTable): Int = t.numRows
+
+// ---- Column & Table Builders ----
+
+pub def colFloat(name: String, arr: MutArray Float): PlotCol = ColFloat(name, arr)
+pub def colInt(name: String, arr: MutArray Int64): PlotCol = ColInt(name, arr)
+pub def colStr(name: String, arr: MutArray String): PlotCol = ColStr(name, arr)
+pub def colBool(name: String, arr: MutArray Bool): PlotCol = ColBool(name, arr)
+pub def colTime(name: String, arr: MutArray Float): PlotCol = ColTime(name, arr)
+
+def fillFloatList(arr: MutArray Float, xs: List Float, idx: Int): Void = match xs {
+    Nil -> (),
+    Cons(h, t) -> { arraySet(arr, idx, h); fillFloatList(arr, t, idx + 1) },
+}
+
+pub def floatArrayFromList(xs: List Float): MutArray Float = {
+    let n = listLen(xs);
+    let arr = arrayNew(n, 0.0);
+    fillFloatList(arr, xs, 0);
+    arr
+}
+
+def fillIntList(arr: MutArray Int64, xs: List Int, idx: Int): Void = match xs {
+    Nil -> (),
+    Cons(h, t) -> { arraySet(arr, idx, intToI64(h)); fillIntList(arr, t, idx + 1) },
+}
+
+def fillStrList(arr: MutArray String, xs: List String, idx: Int): Void = match xs {
+    Nil -> (),
+    Cons(h, t) -> { arraySet(arr, idx, h); fillStrList(arr, t, idx + 1) },
+}
+
+def fillBoolList(arr: MutArray Bool, xs: List Bool, idx: Int): Void = match xs {
+    Nil -> (),
+    Cons(h, t) -> { arraySet(arr, idx, h); fillBoolList(arr, t, idx + 1) },
+}
+
+pub def colFloatList(name: String, xs: List Float): PlotCol =
+    ColFloat(name, floatArrayFromList(xs))
+
+pub def colIntList(name: String, xs: List Int): PlotCol = {
+    let n = listLen(xs);
+    let arr = arrayNew(n, intToI64(0));
+    fillIntList(arr, xs, 0);
+    ColInt(name, arr)
+}
+
+pub def colStrList(name: String, xs: List String): PlotCol = {
+    let n = listLen(xs);
+    let arr = arrayNew(n, "");
+    fillStrList(arr, xs, 0);
+    ColStr(name, arr)
+}
+
+pub def colBoolList(name: String, xs: List Bool): PlotCol = {
+    let n = listLen(xs);
+    let arr = arrayNew(n, false);
+    fillBoolList(arr, xs, 0);
+    ColBool(name, arr)
+}
+
+pub def colTimeList(name: String, xs: List Float): PlotCol =
+    ColTime(name, floatArrayFromList(xs))
+
+/// Quick table with columns `"x"` and `"y"` from two float lists.
+pub def xyTable(xs: List Float, ys: List Float): PlotTable =
+    tableFromCols([colFloatList("x", xs), colFloatList("y", ys)])
+
+/// Quick table with columns `"x"` and `"y"` from two float arrays.
+pub def xyArrays(xs: MutArray Float, ys: MutArray Float): PlotTable =
+    tableFromCols([ColFloat("x", xs), ColFloat("y", ys)])
+
+/// Quick table with columns `"index"` and `"value"` from a float array.
+pub def seriesTable(ys: MutArray Float): PlotTable = {
+    let n = arrayLen(ys);
+    let xs = arrayNew(n, 0.0);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let k = cellGet(i);
+        arraySet(xs, k, intToFloat(k));
+        cellSet(i, k + 1)
+    };
+    MkPlotTable {
+        numRows: n,
+        cols: [ColFloat("index", xs), ColFloat("value", ys)],
+    }
+}
+
+/// Quick table with columns `"category"` and `"value"`.
+pub def catValTable(cats: List String, vals: List Float): PlotTable =
+    tableFromCols([colStrList("category", cats), colFloatList("value", vals)])
+
+// ---- Pure-Geisha Calendar Math (Howard Hinnant's Civil Calendar) ----
+
+/// Convert UTC calendar date `(year, month 1..12, day 1..31)` to Unix epoch seconds.
+pub def epochFromYmd(year: Int, month: Int, day: Int): Float = {
+    let y = if (month <= 2) year - 1 else year;
+    let era = if (y >= 0) y / 400 else (y - 399) / 400;
+    let yoe = y - era * 400;
+    let mAdj = if (month > 2) month - 3 else month + 9;
+    let doy = (153 * mAdj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    intToFloat(days) * 86400.0
+}
+
+/// Convert UTC `(year, month, day, hour, minute, second)` to Unix epoch seconds.
+pub def epochFromYmdHms(year: Int, month: Int, day: Int, hh: Int, mm: Int, ss: Int): Float =
+    epochFromYmd(year, month, day) + intToFloat(hh * 3600 + mm * 60 + ss)
+
+/// Convert Unix epoch seconds to UTC `(year, month, day, hour, minute, second)`.
+pub def ymdHmsFromEpoch(epochSec: Float): (Int, Int, Int, Int, Int, Int) = {
+    let daysF = floor(epochSec / 86400.0);
+    let days = floatToInt(daysF);
+    let remF = epochSec - daysF * 86400.0;
+    let remSec0 = floatToInt(floor(remF + 0.0005));
+    let remSec = if (remSec0 < 0) 0 else if (remSec0 >= 86400) 86399 else remSec0;
+    let hh = remSec / 3600;
+    let mm = (remSec % 3600) / 60;
+    let ss = remSec % 60;
+
+    let z = days + 719468;
+    let era = if (z >= 0) z / 146097 else (z - 146096) / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y0 = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if (mp < 10) mp + 3 else mp - 9;
+    let y = if (m <= 2) y0 + 1 else y0;
+    (y, m, d, hh, mm, ss)
+}
+
+def pad2(n: Int): String =
+    if (n < 10) "0" + intToStr(n) else intToStr(n)
+
+def pad4(n: Int): String =
+    if (n < 0) "-" + pad4(0 - n)
+    else if (n < 10) "000" + intToStr(n)
+    else if (n < 100) "00" + intToStr(n)
+    else if (n < 1000) "0" + intToStr(n)
+    else intToStr(n)
+
+/// Format epoch seconds as `YYYY-MM-DD`.
+pub def fmtEpochDate(epochSec: Float): String = {
+    let (y, m, d, _, _, _) = ymdHmsFromEpoch(epochSec);
+    pad4(y) + "-" + pad2(m) + "-" + pad2(d)
+}
+
+/// Format epoch seconds as `YYYY-MM`.
+pub def fmtEpochMonth(epochSec: Float): String = {
+    let (y, m, _, _, _, _) = ymdHmsFromEpoch(epochSec);
+    pad4(y) + "-" + pad2(m)
+}
+
+/// Format epoch seconds as `YYYY`.
+pub def fmtEpochYear(epochSec: Float): String = {
+    let (y, _, _, _, _, _) = ymdHmsFromEpoch(epochSec);
+    pad4(y)
+}
+
+/// Format epoch seconds as `MM-DD HH:MM`.
+pub def fmtEpochMonthDayHm(epochSec: Float): String = {
+    let (_, m, d, hh, mm, _) = ymdHmsFromEpoch(epochSec);
+    pad2(m) + "-" + pad2(d) + " " + pad2(hh) + ":" + pad2(mm)
+}
+
+/// Format epoch seconds as `YYYY-MM-DD HH:MM`.
+pub def fmtEpochDateTime(epochSec: Float): String = {
+    let (y, m, d, hh, mm, _) = ymdHmsFromEpoch(epochSec);
+    pad4(y) + "-" + pad2(m) + "-" + pad2(d) + " " + pad2(hh) + ":" + pad2(mm)
+}
+
+/// Format epoch seconds as `HH:MM:SS`.
+pub def fmtEpochTime(epochSec: Float): String = {
+    let (_, _, _, hh, mm, ss) = ymdHmsFromEpoch(epochSec);
+    pad2(hh) + ":" + pad2(mm) + ":" + pad2(ss)
+}
+
+/// Format epoch seconds as `HH:MM`.
+pub def fmtEpochHm(epochSec: Float): String = {
+    let (_, _, _, hh, mm, _) = ymdHmsFromEpoch(epochSec);
+    pad2(hh) + ":" + pad2(mm)
+}
+
+// ---- Column Lookup & Extraction ----
+
+pub def findPlotCol(cols: List PlotCol, name: String): Option PlotCol = match cols {
+    Nil -> None,
+    Cons(c, rest) -> if (plotColName(c) == name) Some(c) else findPlotCol(rest, name),
+}
+
+pub def isNumericCol(tbl: PlotTable, name: String): Bool = match findPlotCol(tbl.cols, name) {
+    Some(ColFloat(_, _)) -> true,
+    Some(ColInt(_, _)) -> true,
+    Some(ColTime(_, _)) -> true,
+    _ -> false,
+}
+
+pub def isTimeCol(tbl: PlotTable, name: String): Bool = match findPlotCol(tbl.cols, name) {
+    Some(ColTime(_, _)) -> true,
+    _ -> false,
+}
+
+pub def colToFloats(tbl: PlotTable, name: String): Option (MutArray Float) = match findPlotCol(tbl.cols, name) {
+    Some(ColFloat(_, arr)) -> Some(arr),
+    Some(ColTime(_, arr)) -> Some(arr),
+    Some(ColInt(_, arr)) -> {
+        let n = tbl.numRows;
+        let out = arrayNew(n, 0.0);
+        let i = cellNew(0);
+        while (cellGet(i) < n) {
+            let k = cellGet(i);
+            // Convert Int64 via split to preserve precision beyond 32-bit Int
+            let v64 = arrayGet(arr, k);
+            let hi = i64ToInt(v64 / intToI64(1000000));
+            let lo = i64ToInt(v64 % intToI64(1000000));
+            arraySet(out, k, intToFloat(hi) * 1000000.0 + intToFloat(lo));
+            cellSet(i, k + 1)
+        };
+        Some(out)
+    },
+    _ -> None,
+}
+
+pub def colToStrings(tbl: PlotTable, name: String): Option (MutArray String) = match findPlotCol(tbl.cols, name) {
+    Some(ColStr(_, arr)) -> Some(arr),
+    Some(ColBool(_, arr)) -> {
+        let n = tbl.numRows;
+        let out = arrayNew(n, "");
+        let i = cellNew(0);
+        while (cellGet(i) < n) {
+            let k = cellGet(i);
+            arraySet(out, k, boolToStr(arrayGet(arr, k)));
+            cellSet(i, k + 1)
+        };
+        Some(out)
+    },
+    Some(ColInt(_, arr)) -> {
+        let n = tbl.numRows;
+        let out = arrayNew(n, "");
+        let i = cellNew(0);
+        while (cellGet(i) < n) {
+            let k = cellGet(i);
+            arraySet(out, k, i64ToStr(arrayGet(arr, k)));
+            cellSet(i, k + 1)
+        };
+        Some(out)
+    },
+    Some(ColTime(_, arr)) -> {
+        let n = tbl.numRows;
+        let out = arrayNew(n, "");
+        let i = cellNew(0);
+        while (cellGet(i) < n) {
+            let k = cellGet(i);
+            arraySet(out, k, fmtEpochDate(arrayGet(arr, k)));
+            cellSet(i, k + 1)
+        };
+        Some(out)
+    },
+    Some(ColFloat(_, arr)) -> {
+        let n = tbl.numRows;
+        let out = arrayNew(n, "");
+        let i = cellNew(0);
+        while (cellGet(i) < n) {
+            let k = cellGet(i);
+            let v = arrayGet(arr, k);
+            let s = if (!isFinite(v)) "NaN"
+                else if (abs(v - floor(v + 0.0000005)) < 1.0e-6 && abs(v) < 1.0e9) intToStr(floatToInt(floor(v + 0.0000005)))
+                else intToStr(floatToInt(v));
+            arraySet(out, k, s);
+            cellSet(i, k + 1)
+        };
+        Some(out)
+    },
+    None -> None,
+}
+
+// ---- Unified `PlotSource` Concept ----
+
+/// Any data structure convertible into a `PlotTable` can be passed directly to `ggplot` / `plot`.
+pub concept PlotSource d {
+    def toPlotTable(src: d): PlotTable
+}
+
+pub instance PlotSource PlotTable {
+    def toPlotTable(t) = t
+}
+
+pub instance PlotSource (MutArray Float) {
+    def toPlotTable(arr) = seriesTable(arr)
+}
+
+pub instance PlotSource (List Float) {
+    def toPlotTable(xs) = seriesTable(floatArrayFromList(xs))
+}
+
+pub instance PlotSource (MutArray Float, MutArray Float) {
+    def toPlotTable(pair) = {
+        let (xs, ys) = pair;
+        xyArrays(xs, ys)
+    }
+}
+
+def splitFloatPairs(ps: List (Float, Float), xs: MutArray Float, ys: MutArray Float, idx: Int): Void = match ps {
+    Nil -> (),
+    Cons((x, y), rest) -> {
+        arraySet(xs, idx, x);
+        arraySet(ys, idx, y);
+        splitFloatPairs(rest, xs, ys, idx + 1)
+    },
+}
+
+pub instance PlotSource (List (Float, Float)) {
+    def toPlotTable(ps) = {
+        let n = listLen(ps);
+        let xs = arrayNew(n, 0.0);
+        let ys = arrayNew(n, 0.0);
+        splitFloatPairs(ps, xs, ys, 0);
+        xyArrays(xs, ys)
+    }
+}
+
+def splitStrFloatPairs(ps: List (String, Float), xs: MutArray String, ys: MutArray Float, idx: Int): Void = match ps {
+    Nil -> (),
+    Cons((x, y), rest) -> {
+        arraySet(xs, idx, x);
+        arraySet(ys, idx, y);
+        splitStrFloatPairs(rest, xs, ys, idx + 1)
+    },
+}
+
+pub instance PlotSource (List (String, Float)) {
+    def toPlotTable(ps) = {
+        let n = listLen(ps);
+        let xs = arrayNew(n, "");
+        let ys = arrayNew(n, 0.0);
+        splitStrFloatPairs(ps, xs, ys, 0);
+        tableFromCols([ColStr("x", xs), ColFloat("y", ys)])
+    }
+}

@@ -1,0 +1,462 @@
+// Scales, transforms (Linear/Log10/Symlog/Sqrt/Reverse/Time), nice tick breaks,
+// overflow-safe tick formatters, and UTF-8 text width estimation (`plot.scale`).
+
+use std.math.{log, pow, floor, ceil, abs, sqrt}
+use std.str.{intToStr, floatToStr}
+use std.vec.{Vec, vecNew, vecPush, vecLen, vecGetOr, vecToList}
+use std.map.{strMapNew, strMapContains, strMapInsert}
+use plot.table.{
+    isFinite, isNan, nanVal,
+    epochFromYmd, ymdHmsFromEpoch,
+    fmtEpochDate, fmtEpochMonth, fmtEpochYear,
+    fmtEpochMonthDayHm, fmtEpochDateTime, fmtEpochTime, fmtEpochHm
+}
+
+// ---- Scale Transforms ----
+
+pub data ScaleTransform {
+    TransLinear,
+    TransLog10,
+    TransSymlog(Float),
+    TransSqrt,
+    TransReverse,
+    TransTime,
+}
+
+pub def log10(x: Float): Float = log(x) / log(10.0)
+
+pub def applyTransform(tr: ScaleTransform, v: Float): Float =
+    if (!isFinite(v)) nanVal()
+    else match tr {
+        TransLinear -> v,
+        TransLog10 -> if (v > 0.0) log10(v) else nanVal(),
+        TransSymlog(linthresh) -> {
+            let lt = if (linthresh > 1.0e-12) linthresh else 1.0;
+            let sign = if (v < 0.0) -1.0 else 1.0;
+            sign * log10(1.0 + abs(v) / lt)
+        },
+        TransSqrt ->
+            if (v >= 0.0) sqrt(v) else 0.0 - sqrt(0.0 - v),
+        TransReverse -> 0.0 - v,
+        TransTime -> v,
+    }
+
+pub def invertTransform(tr: ScaleTransform, tv: Float): Float =
+    if (!isFinite(tv)) nanVal()
+    else match tr {
+        TransLinear -> tv,
+        TransLog10 -> pow(10.0, tv),
+        TransSymlog(linthresh) -> {
+            let lt = if (linthresh > 1.0e-12) linthresh else 1.0;
+            let sign = if (tv < 0.0) -1.0 else 1.0;
+            sign * lt * (pow(10.0, abs(tv)) - 1.0)
+        },
+        TransSqrt ->
+            if (tv >= 0.0) tv * tv else 0.0 - tv * tv,
+        TransReverse -> 0.0 - tv,
+        TransTime -> tv,
+    }
+
+// ---- Tick Formats ----
+
+pub data TickFormat {
+    FmtAuto,
+    FmtFixed(Int),
+    FmtPercent(Int),
+    FmtCurrency(String, Int),
+    FmtSci(Int),
+    FmtCompact,
+    FmtDate,
+    FmtMonth,
+    FmtYear,
+    FmtDateTime,
+    FmtMonthDayHm,
+    FmtTime,
+    FmtHm,
+    FmtUnit(String, String, Int),
+}
+
+// ---- Overflow-Safe Number Formatting ----
+
+/// Format float with up to `decimals` digits, trimming trailing zeros.
+/// Overflow-safe for very large floats (`|v| >= 1e14`).
+pub def fmtFixed(v: Float, decimals: Int): String =
+    if (!isFinite(v)) {
+        if (isNan(v)) "NaN" else if (v > 0.0) "Inf" else "-Inf"
+    } else {
+        let dec = if (decimals < 0) 0 else if (decimals > 6) 6 else decimals;
+        let a = abs(v);
+        if (a >= 1.0e13) {
+            fmtSci(v, 2)
+        } else {
+            let neg = v < 0.0;
+            let scale = pow(10.0, intToFloat(dec));
+            let scaledF = floor(a * scale + 0.5);
+            // Split integer/fraction in Float before int conversion to avoid 32-bit Int overflow
+            if (scaledF >= 2.0e9) {
+                fmtSci(v, 2)
+            } else {
+                let scaled = floatToInt(scaledF);
+                let iscale = floatToInt(scale + 0.5);
+                let sign = if (neg && scaled > 0) "-" else "";
+                if (dec <= 0 || iscale <= 1) {
+                    sign + intToStr(scaled)
+                } else {
+                    let whole = scaled / iscale;
+                    let frac = cellNew(scaled % iscale);
+                    if (cellGet(frac) == 0) {
+                        sign + intToStr(whole)
+                    } else {
+                        let digits = cellNew(dec);
+                        while (cellGet(digits) > 0 && cellGet(frac) % 10 == 0) {
+                            cellSet(frac, cellGet(frac) / 10);
+                            cellSet(digits, cellGet(digits) - 1)
+                        };
+                        let fStr = intToStr(cellGet(frac));
+                        let padZeros = cellNew(cellGet(digits) - strLen(fStr));
+                        let zp = cellNew("");
+                        while (cellGet(padZeros) > 0) {
+                            cellSet(zp, cellGet(zp) + "0");
+                            cellSet(padZeros, cellGet(padZeros) - 1)
+                        };
+                        sign + intToStr(whole) + "." + cellGet(zp) + fStr
+                    }
+                }
+            }
+        }
+    }
+
+/// Format float in scientific notation, e.g. `1.25e-5` or `3.4e9`.
+pub def fmtSci(v: Float, decimals: Int): String =
+    if (!isFinite(v)) {
+        if (isNan(v)) "NaN" else if (v > 0.0) "Inf" else "-Inf"
+    } else if (abs(v) < 1.0e-300) {
+        "0"
+    } else {
+        let neg = v < 0.0;
+        let a = abs(v);
+        let expF = floor(log10(a));
+        let expI = floatToInt(expF);
+        let mant = a / pow(10.0, expF);
+        let sign = if (neg) "-" else "";
+        sign + fmtFixed(mant, decimals) + "e" + intToStr(expI)
+    }
+
+/// Compact human-readable SI suffixes (`k`, `M`, `B`, `T`).
+pub def fmtCompact(v: Float): String =
+    if (!isFinite(v)) "NaN"
+    else {
+        let a = abs(v);
+        if (a < 1.0e-12) "0"
+        else if (a >= 1.0e12) fmtFixed(v / 1.0e12, 1) + "T"
+        else if (a >= 1.0e9) fmtFixed(v / 1.0e9, 1) + "B"
+        else if (a >= 1.0e6) fmtFixed(v / 1.0e6, 1) + "M"
+        else if (a >= 1.0e4) fmtFixed(v / 1.0e3, 1) + "k"
+        else fmtTick(v)
+    }
+
+/// Clean default auto-formatter for numeric axis ticks (handles tiny & huge values safely).
+pub def fmtTick(v: Float): String =
+    if (!isFinite(v)) {
+        if (isNan(v)) "NaN" else if (v > 0.0) "Inf" else "-Inf"
+    } else {
+        let a = abs(v);
+        if (a < 1.0e-12) "0"
+        else if (a >= 1.0e12) fmtSci(v, 1)
+        else if (a >= 1.0e9) fmtFixed(v / 1.0e9, 1) + "B"
+        else if (a >= 1.0e6) fmtFixed(v / 1.0e6, 1) + "M"
+        else if (a >= 1.0e4) fmtFixed(v / 1.0e3, 1) + "k"
+        else if (a >= 100.0) fmtFixed(v, 1)
+        else if (a >= 1.0) fmtFixed(v, 2)
+        else if (a >= 0.01) fmtFixed(v, 3)
+        else if (a >= 1.0e-4) fmtFixed(v, 4)
+        else fmtSci(v, 1)
+    }
+
+/// Format a data-space tick value according to `TickFormat`.
+pub def formatTickValue(fmt: TickFormat, v: Float): String = match fmt {
+    FmtAuto -> fmtTick(v),
+    FmtFixed(d) -> fmtFixed(v, d),
+    FmtPercent(d) -> fmtFixed(v * 100.0, d) + "%",
+    FmtCurrency(sym, d) -> {
+        if (v < 0.0) "-" + sym + fmtFixed(0.0 - v, d)
+        else sym + fmtFixed(v, d)
+    },
+    FmtSci(d) -> fmtSci(v, d),
+    FmtCompact -> fmtCompact(v),
+    FmtDate -> fmtEpochDate(v),
+    FmtMonth -> fmtEpochMonth(v),
+    FmtYear -> fmtEpochYear(v),
+    FmtDateTime -> fmtEpochDateTime(v),
+    FmtMonthDayHm -> fmtEpochMonthDayHm(v),
+    FmtTime -> fmtEpochTime(v),
+    FmtHm -> fmtEpochHm(v),
+    FmtUnit(pre, suf, d) -> {
+        if (v < 0.0) "-" + pre + fmtFixed(0.0 - v, d) + suf
+        else pre + fmtFixed(v, d) + suf
+    },
+}
+
+// ---- Heckbert Nice Tick Generation ----
+
+def niceNum(range: Float, round: Bool): Float = {
+    let safeR = if (!isFinite(range) || range <= 0.0) 1.0 else range;
+    let exp = floor(log10(safeR));
+    let f = safeR / pow(10.0, exp);
+    let nf = if (round) {
+        if (f < 1.5) 1.0
+        else if (f < 3.0) 2.0
+        else if (f < 7.0) 5.0
+        else 10.0
+    } else {
+        if (f <= 1.0) 1.0
+        else if (f <= 2.0) 2.0
+        else if (f <= 5.0) 5.0
+        else 10.0
+    };
+    nf * pow(10.0, exp)
+}
+
+pub data TickSpec {
+    MkTicks {
+        lo: Float,
+        hi: Float,
+        step: Float,
+        ticks: List Float,
+        autoFmt: TickFormat,
+    },
+}
+
+/// Heckbert nice-number axis tick generator (NaN & Inf safe).
+pub def niceTicks(dMin: Float, dMax: Float, maxTicks: Int): TickSpec = {
+    let lo0 = if (!isFinite(dMin)) 0.0 else dMin;
+    let hi0 = if (!isFinite(dMax)) 1.0 else dMax;
+    let lo = if (lo0 == hi0) lo0 - 1.0 else if (lo0 < hi0) lo0 else hi0;
+    let hi = if (lo0 == hi0) hi0 + 1.0 else if (lo0 < hi0) hi0 else lo0;
+    let nt = if (maxTicks < 2) 2 else maxTicks;
+    let range = niceNum(hi - lo, false);
+    let step = niceNum(range / intToFloat(nt - 1), true);
+    let gMin = floor(lo / step) * step;
+    let gMax = ceil(hi / step) * step;
+    let out = vecNew();
+    let x = cellNew(gMin);
+    let guard = cellNew(0);
+    while (cellGet(x) <= gMax + step * 0.5 && cellGet(guard) < 64) {
+        let v = cellGet(x);
+        let clean = if (abs(v) < step * 1.0e-9) 0.0 else v;
+        vecPush(out, clean);
+        cellSet(x, v + step);
+        cellSet(guard, cellGet(guard) + 1)
+    };
+    MkTicks { lo: gMin, hi: gMax, step: step, ticks: vecToList(out), autoFmt: FmtAuto }
+}
+
+/// Nice ticks in log10 space (ticks returned are in transformed log10 coordinates).
+pub def niceLog10Ticks(dMin: Float, dMax: Float): TickSpec = {
+    let lo0 = if (!isFinite(dMin) || dMin <= 0.0) 1.0 else dMin;
+    let hi0 = if (!isFinite(dMax) || dMax <= lo0) lo0 * 10.0 else dMax;
+    let eMin = floor(log10(lo0));
+    let eMax = ceil(log10(hi0));
+    let span = eMax - eMin;
+    let step = if (span <= 6.0) 1.0 else ceil(span / 6.0);
+    let out = vecNew();
+    let e = cellNew(eMin);
+    let guard = cellNew(0);
+    while (cellGet(e) <= eMax + 0.001 && cellGet(guard) < 32) {
+        vecPush(out, cellGet(e));
+        cellSet(e, cellGet(e) + step);
+        cellSet(guard, cellGet(guard) + 1)
+    };
+    MkTicks { lo: eMin, hi: eMax, step: step, ticks: vecToList(out), autoFmt: FmtAuto }
+}
+
+/// Nice ticks in symlog space (returns transformed coordinates; includes 0 and ±powers of 10).
+pub def niceSymlogTicks(dMin: Float, dMax: Float, linthresh: Float): TickSpec = {
+    let lt = if (linthresh > 1.0e-12) linthresh else 1.0;
+    let tr = TransSymlog(lt);
+    let lo0 = if (!isFinite(dMin)) -10.0 else dMin;
+    let hi0 = if (!isFinite(dMax)) 10.0 else dMax;
+    let tLo = applyTransform(tr, lo0);
+    let tHi = applyTransform(tr, hi0);
+    let out = vecNew();
+    // Negative powers of 10
+    if (lo0 < 0.0) {
+        let maxExp = floatToInt(ceil(log10(abs(lo0) / lt + 1.0)));
+        let e = cellNew(maxExp);
+        while (cellGet(e) >= 0) {
+            let v = 0.0 - lt * pow(10.0, intToFloat(cellGet(e)));
+            let tv = applyTransform(tr, v);
+            if (tv >= tLo - 0.05 && tv <= tHi + 0.05) vecPush(out, tv) else ();
+            cellSet(e, cellGet(e) - 1)
+        }
+    } else ();
+    if (lo0 <= 0.0 && hi0 >= 0.0) vecPush(out, 0.0) else ();
+    if (hi0 > 0.0) {
+        let maxExp = floatToInt(ceil(log10(hi0 / lt + 1.0)));
+        let e = cellNew(0);
+        while (cellGet(e) <= maxExp) {
+            let v = lt * pow(10.0, intToFloat(cellGet(e)));
+            let tv = applyTransform(tr, v);
+            if (tv >= tLo - 0.05 && tv <= tHi + 0.05) vecPush(out, tv) else ();
+            cellSet(e, cellGet(e) + 1)
+        }
+    } else ();
+    let span = tHi - tLo;
+    let pad = if (span > 0.0) span * 0.05 else 0.5;
+    MkTicks { lo: tLo - pad, hi: tHi + pad, step: 1.0, ticks: vecToList(out), autoFmt: FmtAuto }
+}
+
+/// Nice ticks for Unix epoch timestamps (UTC), selecting calendar-aligned intervals & format.
+pub def niceTimeTicks(loSec: Float, hiSec: Float, maxTicks: Int): TickSpec = {
+    let lo0 = if (!isFinite(loSec)) 0.0 else loSec;
+    let hi0 = if (!isFinite(hiSec)) lo0 + 86400.0 else hiSec;
+    let lo = if (lo0 == hi0) lo0 - 43200.0 else if (lo0 < hi0) lo0 else hi0;
+    let hi = if (lo0 == hi0) hi0 + 43200.0 else if (lo0 < hi0) hi0 else lo0;
+    let span = hi - lo;
+    let nt = if (maxTicks < 2) 2 else maxTicks;
+    let targetStep = span / intToFloat(nt);
+
+    // Choose human-friendly calendar step & auto format
+    if (targetStep >= 28.0 * 86400.0) {
+        // Month or Year aligned ticks
+        let (y0, m0, _, _, _, _) = ymdHmsFromEpoch(lo);
+        let (y1, m1, _, _, _, _) = ymdHmsFromEpoch(hi);
+        let totalMonths = (y1 - y0) * 12 + (m1 - m0) + 1;
+        let mStep = if (totalMonths <= nt) 1
+            else if (totalMonths <= nt * 2) 2
+            else if (totalMonths <= nt * 3) 3
+            else if (totalMonths <= nt * 6) 6
+            else if (totalMonths <= nt * 12) 12
+            else if (totalMonths <= nt * 24) 24
+            else 60;
+        let fmt = if (mStep >= 12) FmtYear else FmtMonth;
+        let out = vecNew();
+        let curY = cellNew(y0);
+        let curM = cellNew(if (mStep >= 12) 1 else ((m0 - 1) / mStep) * mStep + 1);
+        let guard = cellNew(0);
+        while (cellGet(guard) < 64) {
+            let t = epochFromYmd(cellGet(curY), cellGet(curM), 1);
+            if (t >= lo - 1.0 && t <= hi + 1.0) vecPush(out, t) else ();
+            if (t > hi) cellSet(guard, 100)
+            else {
+                let nm = cellGet(curM) + mStep;
+                cellSet(curY, cellGet(curY) + (nm - 1) / 12);
+                cellSet(curM, ((nm - 1) % 12) + 1);
+                cellSet(guard, cellGet(guard) + 1)
+            }
+        };
+        MkTicks { lo: lo, hi: hi, step: intToFloat(mStep) * 30.0 * 86400.0, ticks: vecToList(out), autoFmt: fmt }
+    } else {
+        // Fixed second/minute/hour/day interval
+        let (step, fmt) =
+            if (targetStep <= 1.0) (1.0, FmtTime)
+            else if (targetStep <= 5.0) (5.0, FmtTime)
+            else if (targetStep <= 15.0) (15.0, FmtTime)
+            else if (targetStep <= 30.0) (30.0, FmtTime)
+            else if (targetStep <= 60.0) (60.0, FmtHm)
+            else if (targetStep <= 300.0) (300.0, FmtHm)
+            else if (targetStep <= 900.0) (900.0, FmtHm)
+            else if (targetStep <= 1800.0) (1800.0, FmtHm)
+            else if (targetStep <= 3600.0) (3600.0, FmtHm)
+            else if (targetStep <= 10800.0) (10800.0, FmtMonthDayHm)
+            else if (targetStep <= 21600.0) (21600.0, FmtMonthDayHm)
+            else if (targetStep <= 43200.0) (43200.0, FmtMonthDayHm)
+            else if (targetStep <= 86400.0) (86400.0, FmtDate)
+            else if (targetStep <= 2.0 * 86400.0) (2.0 * 86400.0, FmtDate)
+            else if (targetStep <= 7.0 * 86400.0) (7.0 * 86400.0, FmtDate)
+            else (14.0 * 86400.0, FmtDate);
+        let first = ceil(lo / step) * step;
+        let out = vecNew();
+        let x = cellNew(first);
+        let guard = cellNew(0);
+        while (cellGet(x) <= hi + 0.001 && cellGet(guard) < 64) {
+            vecPush(out, cellGet(x));
+            cellSet(x, cellGet(x) + step);
+            cellSet(guard, cellGet(guard) + 1)
+        };
+        MkTicks { lo: lo, hi: hi, step: step, ticks: vecToList(out), autoFmt: fmt }
+    }
+}
+
+// ---- UTF-8 Text Width Estimation (Latin + CJK aware) ----
+
+/// Estimate rendered text width in pixels for dynamic padding, collision avoidance, and legends.
+pub def estimateTextWidth(s: String, fontSize: Float, bold: Bool): Float = {
+    let n = strLen(s);
+    let ems = cellNew(0.0);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let b = strByteAt(s, cellGet(i));
+        if (b < 128) {
+            // ASCII width heuristics
+            let w = if (b == 105 || b == 108 || b == 46 || b == 44 || b == 58 || b == 59 || b == 33 || b == 124 || b == 39) 0.30
+                else if (b == 32 || b == 45 || b == 40 || b == 41 || b == 91 || b == 93 || b == 102 || b == 116 || b == 114) 0.38
+                else if (b == 77 || b == 87 || b == 109 || b == 119 || b == 37 || b == 64) 0.85
+                else if (b >= 65 && b <= 90) 0.68
+                else 0.56;
+            cellSet(ems, cellGet(ems) + w);
+            cellSet(i, cellGet(i) + 1)
+        } else if (b >= 240) {
+            cellSet(ems, cellGet(ems) + 1.0);
+            cellSet(i, cellGet(i) + 4)
+        } else if (b >= 224) {
+            // 3-byte UTF-8 (mostly CJK)
+            cellSet(ems, cellGet(ems) + 1.0);
+            cellSet(i, cellGet(i) + 3)
+        } else if (b >= 192) {
+            cellSet(ems, cellGet(ems) + 0.62);
+            cellSet(i, cellGet(i) + 2)
+        } else {
+            cellSet(i, cellGet(i) + 1)
+        }
+    };
+    let boldMul = if (bold) 1.06 else 1.0;
+    cellGet(ems) * fontSize * boldMul
+}
+
+// ---- Discrete Label Utilities ----
+
+pub def distinctStrings(arr: MutArray String, n: Int): Vec String = {
+    let seen = strMapNew();
+    let out = vecNew();
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let s = arrayGet(arr, cellGet(i));
+        if (!strMapContains(seen, s)) {
+            strMapInsert(seen, s, vecLen(out));
+            vecPush(out, s)
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    out
+}
+
+pub def distinctStringsIndexed(arr: MutArray String, rows: Vec Int): Vec String = {
+    let seen = strMapNew();
+    let out = vecNew();
+    let n = vecLen(rows);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let r = vecGetOr(rows, cellGet(i), 0);
+        let s = arrayGet(arr, r);
+        if (!strMapContains(seen, s)) {
+            strMapInsert(seen, s, vecLen(out));
+            vecPush(out, s)
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    out
+}
+
+pub def indexOfString(cats: Vec String, target: String): Int = {
+    let n = vecLen(cats);
+    let i = cellNew(0);
+    let found = cellNew(0 - 1);
+    while (cellGet(i) < n && cellGet(found) < 0) {
+        if (vecGetOr(cats, cellGet(i), "") == target) {
+            cellSet(found, cellGet(i))
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    cellGet(found)
+}

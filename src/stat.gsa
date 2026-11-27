@@ -1,0 +1,747 @@
+// Pure-Geisha Statistical Transformations (`plot.stat`).
+// Zero external deps; all finite-checked (`isFinite`) and iterative O(n log n) sorting.
+// Covers: Heapsort, Quantiles, Histogram (count/density), Boxplot, OLS + 95% SE band,
+// LOESS local linear regression + SE, Rolling average, Gaussian KDE, ECDF, Normal Q-Q.
+
+use std.option.{Option, Some, None}
+use std.vec.{Vec, vecNew, vecPush, vecLen, vecGetOr, vecToList}
+use std.math.{sqrt, exp, log, pow, pi, abs, floor}
+use plot.table.{isFinite, nanVal}
+
+// ---- Iterative O(n log n) Heapsort ----
+
+def siftDownFloat(arr: MutArray Float, start: Int, endIdx: Int): Void = {
+    let root = cellNew(start);
+    let done = cellNew(false);
+    while (!cellGet(done)) {
+        let r = cellGet(root);
+        let child = r * 2 + 1;
+        if (child > endIdx) {
+            cellSet(done, true)
+        } else {
+            let swapIdx = cellNew(r);
+            if (arrayGet(arr, cellGet(swapIdx)) < arrayGet(arr, child)) cellSet(swapIdx, child) else ();
+            if (child + 1 <= endIdx && arrayGet(arr, cellGet(swapIdx)) < arrayGet(arr, child + 1)) {
+                cellSet(swapIdx, child + 1)
+            } else ();
+            if (cellGet(swapIdx) == r) {
+                cellSet(done, true)
+            } else {
+                let s = cellGet(swapIdx);
+                let tmp = arrayGet(arr, r);
+                arraySet(arr, r, arrayGet(arr, s));
+                arraySet(arr, s, tmp);
+                cellSet(root, s)
+            }
+        }
+    }
+}
+
+/// Sort `arr[0..n]` ascending in-place using iterative heapsort.
+pub def sortFloats(arr: MutArray Float, n: Int): Void =
+    if (n <= 1) ()
+    else {
+        let start = cellNew((n - 2) / 2);
+        while (cellGet(start) >= 0) {
+            siftDownFloat(arr, cellGet(start), n - 1);
+            cellSet(start, cellGet(start) - 1)
+        };
+        let endIdx = cellNew(n - 1);
+        while (cellGet(endIdx) > 0) {
+            let e = cellGet(endIdx);
+            let tmp = arrayGet(arr, 0);
+            arraySet(arr, 0, arrayGet(arr, e));
+            arraySet(arr, e, tmp);
+            siftDownFloat(arr, 0, e - 1);
+            cellSet(endIdx, e - 1)
+        }
+    }
+
+def siftDownPair(keys: MutArray Float, idxs: MutArray Int, start: Int, endIdx: Int): Void = {
+    let root = cellNew(start);
+    let done = cellNew(false);
+    while (!cellGet(done)) {
+        let r = cellGet(root);
+        let child = r * 2 + 1;
+        if (child > endIdx) {
+            cellSet(done, true)
+        } else {
+            let swapIdx = cellNew(r);
+            if (arrayGet(keys, cellGet(swapIdx)) < arrayGet(keys, child)) cellSet(swapIdx, child) else ();
+            if (child + 1 <= endIdx && arrayGet(keys, cellGet(swapIdx)) < arrayGet(keys, child + 1)) {
+                cellSet(swapIdx, child + 1)
+            } else ();
+            if (cellGet(swapIdx) == r) {
+                cellSet(done, true)
+            } else {
+                let s = cellGet(swapIdx);
+                let tk = arrayGet(keys, r);
+                arraySet(keys, r, arrayGet(keys, s));
+                arraySet(keys, s, tk);
+                let ti = arrayGet(idxs, r);
+                arraySet(idxs, r, arrayGet(idxs, s));
+                arraySet(idxs, s, ti);
+                cellSet(root, s)
+            }
+        }
+    }
+}
+
+/// Sort `(keys, idxs)` of length `n` ascending by `keys` in-place.
+pub def sortIndicesByKey(keys: MutArray Float, idxs: MutArray Int, n: Int): Void =
+    if (n <= 1) ()
+    else {
+        let start = cellNew((n - 2) / 2);
+        while (cellGet(start) >= 0) {
+            siftDownPair(keys, idxs, cellGet(start), n - 1);
+            cellSet(start, cellGet(start) - 1)
+        };
+        let endIdx = cellNew(n - 1);
+        while (cellGet(endIdx) > 0) {
+            let e = cellGet(endIdx);
+            let tk = arrayGet(keys, 0);
+            arraySet(keys, 0, arrayGet(keys, e));
+            arraySet(keys, e, tk);
+            let ti = arrayGet(idxs, 0);
+            arraySet(idxs, 0, arrayGet(idxs, e));
+            arraySet(idxs, e, ti);
+            siftDownPair(keys, idxs, 0, e - 1);
+            cellSet(endIdx, e - 1)
+        }
+    }
+
+/// Extract all finite values into a fresh sorted array and return `(arr, count)`.
+pub def collectSortedFinite(vals: MutArray Float, n: Int): (MutArray Float, Int) = {
+    let cnt = cellNew(0);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        if (isFinite(arrayGet(vals, cellGet(i)))) cellSet(cnt, cellGet(cnt) + 1) else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    let m = cellGet(cnt);
+    let out = arrayNew(if (m > 0) m else 1, 0.0);
+    let wi = cellNew(0);
+    let j = cellNew(0);
+    while (cellGet(j) < n) {
+        let v = arrayGet(vals, cellGet(j));
+        if (isFinite(v)) {
+            arraySet(out, cellGet(wi), v);
+            cellSet(wi, cellGet(wi) + 1)
+        } else ();
+        cellSet(j, cellGet(j) + 1)
+    };
+    sortFloats(out, m);
+    (out, m)
+}
+
+/// Linear-interpolated quantile on an already-sorted finite array `sorted[0..m]`.
+pub def sortedQuantile(sorted: MutArray Float, m: Int, q: Float): Float =
+    if (m <= 0) nanVal()
+    else if (m == 1) arrayGet(sorted, 0)
+    else {
+        let qc = if (q < 0.0) 0.0 else if (q > 1.0) 1.0 else q;
+        let pos = qc * intToFloat(m - 1);
+        let lo = floatToInt(floor(pos));
+        let hi = if (lo + 1 < m) lo + 1 else m - 1;
+        let frac = pos - intToFloat(lo);
+        arrayGet(sorted, lo) * (1.0 - frac) + arrayGet(sorted, hi) * frac
+    }
+
+// ---- Histogram (count or density, optional shared bin bounds) ----
+
+pub data HistBin {
+    MkHistBin {
+        x0: Float,
+        x1: Float,
+        count: Float,
+    },
+}
+
+pub def computeHistogramBounds(
+    vals: MutArray Float, n: Int, numBins: Int, density: Bool,
+    optLo: Option Float, optHi: Option Float
+): Vec HistBin = {
+    let bins = if (numBins < 1) 1 else numBins;
+    let has = cellNew(false);
+    let lo = cellNew(0.0);
+    let hi = cellNew(0.0);
+    let validN = cellNew(0);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let v = arrayGet(vals, cellGet(i));
+        if (isFinite(v)) {
+            cellSet(validN, cellGet(validN) + 1);
+            if (!cellGet(has)) {
+                cellSet(lo, v);
+                cellSet(hi, v);
+                cellSet(has, true)
+            } else {
+                if (v < cellGet(lo)) cellSet(lo, v) else ();
+                if (v > cellGet(hi)) cellSet(hi, v) else ()
+            }
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    match optLo { Some(a) -> { cellSet(lo, a); cellSet(has, true) }, None -> () };
+    match optHi { Some(b) -> { cellSet(hi, b); cellSet(has, true) }, None -> () };
+    let out = vecNew();
+    if (!cellGet(has) || cellGet(validN) == 0) {
+        out
+    } else {
+        let mn = cellGet(lo);
+        let mx0 = cellGet(hi);
+        let mx = if (mx0 <= mn) mn + 1.0 else mx0;
+        let width = (mx - mn) / intToFloat(bins);
+        let counts = arrayNew(bins, 0);
+        let j = cellNew(0);
+        while (cellGet(j) < n) {
+            let v = arrayGet(vals, cellGet(j));
+            if (isFinite(v)) {
+                let rawIdx = floatToInt(floor((v - mn) / width));
+                let idx = if (rawIdx < 0) 0 else if (rawIdx >= bins) bins - 1 else rawIdx;
+                arraySet(counts, idx, arrayGet(counts, idx) + 1)
+            } else ();
+            cellSet(j, cellGet(j) + 1)
+        };
+        let normDenom = intToFloat(cellGet(validN)) * width;
+        let k = cellNew(0);
+        while (cellGet(k) < bins) {
+            let idx = cellGet(k);
+            let x0 = mn + intToFloat(idx) * width;
+            let x1 = x0 + width;
+            let c = intToFloat(arrayGet(counts, idx));
+            let val = if (density && normDenom > 0.0) c / normDenom else c;
+            vecPush(out, MkHistBin { x0: x0, x1: x1, count: val });
+            cellSet(k, idx + 1)
+        };
+        out
+    }
+}
+
+pub def computeHistogram(vals: MutArray Float, n: Int, numBins: Int): Vec HistBin =
+    computeHistogramBounds(vals, n, numBins, false, None, None)
+
+// ---- Boxplot (5-number summary + IQR whiskers + outliers) ----
+
+pub data BoxStats {
+    MkBoxStats {
+        valid: Bool,
+        whiskerLo: Float,
+        q25: Float,
+        median: Float,
+        q75: Float,
+        whiskerHi: Float,
+        outliers: Vec Float,
+    },
+}
+
+pub def computeBoxplot(vals: MutArray Float, n: Int): BoxStats = {
+    let (sorted, m) = collectSortedFinite(vals, n);
+    if (m <= 0) {
+        MkBoxStats {
+            valid: false, whiskerLo: 0.0, q25: 0.0, median: 0.0, q75: 0.0, whiskerHi: 0.0,
+            outliers: vecNew(),
+        }
+    } else {
+        let q25 = sortedQuantile(sorted, m, 0.25);
+        let med = sortedQuantile(sorted, m, 0.50);
+        let q75 = sortedQuantile(sorted, m, 0.75);
+        let iqr = q75 - q25;
+        let loFence = q25 - 1.5 * iqr;
+        let hiFence = q75 + 1.5 * iqr;
+        let wLo = cellNew(q25);
+        let wHi = cellNew(q75);
+        let outs = vecNew();
+        let i = cellNew(0);
+        while (cellGet(i) < m) {
+            let v = arrayGet(sorted, cellGet(i));
+            if (v < loFence || v > hiFence) {
+                vecPush(outs, v)
+            } else {
+                if (v < cellGet(wLo)) cellSet(wLo, v) else ();
+                if (v > cellGet(wHi)) cellSet(wHi, v) else ()
+            };
+            cellSet(i, cellGet(i) + 1)
+        };
+        MkBoxStats {
+            valid: true,
+            whiskerLo: cellGet(wLo),
+            q25: q25,
+            median: med,
+            q75: q75,
+            whiskerHi: cellGet(wHi),
+            outliers: outs,
+        }
+    }
+}
+
+// ---- Smooth Curve Representation (OLS / LOESS / Rolling + SE band) ----
+
+pub data SmoothPoint {
+    MkSmoothPt {
+        x: Float,
+        y: Float,
+        yLo: Float,
+        yHi: Float,
+    },
+}
+
+pub data OlsFit {
+    MkOlsFit {
+        valid: Bool,
+        slope: Float,
+        intercept: Float,
+        xMin: Float,
+        xMax: Float,
+        rse: Float,
+        meanX: Float,
+        sxx: Float,
+        n: Int,
+    },
+}
+
+pub def computeOls(xs: MutArray Float, ys: MutArray Float, n: Int): OlsFit = {
+    let sumX = cellNew(0.0);
+    let sumY = cellNew(0.0);
+    let cnt = cellNew(0);
+    let xMin = cellNew(0.0);
+    let xMax = cellNew(0.0);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let x = arrayGet(xs, cellGet(i));
+        let y = arrayGet(ys, cellGet(i));
+        if (isFinite(x) && isFinite(y)) {
+            if (cellGet(cnt) == 0) {
+                cellSet(xMin, x);
+                cellSet(xMax, x)
+            } else {
+                if (x < cellGet(xMin)) cellSet(xMin, x) else ();
+                if (x > cellGet(xMax)) cellSet(xMax, x) else ()
+            };
+            cellSet(sumX, cellGet(sumX) + x);
+            cellSet(sumY, cellGet(sumY) + y);
+            cellSet(cnt, cellGet(cnt) + 1)
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    let m = cellGet(cnt);
+    if (m < 2) {
+        MkOlsFit { valid: false, slope: 0.0, intercept: 0.0, xMin: 0.0, xMax: 0.0, rse: 0.0, meanX: 0.0, sxx: 0.0, n: 0 }
+    } else {
+        let mx = cellGet(sumX) / intToFloat(m);
+        let my = cellGet(sumY) / intToFloat(m);
+        let sxx = cellNew(0.0);
+        let sxy = cellNew(0.0);
+        let j = cellNew(0);
+        while (cellGet(j) < n) {
+            let x = arrayGet(xs, cellGet(j));
+            let y = arrayGet(ys, cellGet(j));
+            if (isFinite(x) && isFinite(y)) {
+                let dx = x - mx;
+                cellSet(sxx, cellGet(sxx) + dx * dx);
+                cellSet(sxy, cellGet(sxy) + dx * (y - my))
+            } else ();
+            cellSet(j, cellGet(j) + 1)
+        };
+        if (cellGet(sxx) <= 1.0e-15) {
+            MkOlsFit { valid: false, slope: 0.0, intercept: 0.0, xMin: 0.0, xMax: 0.0, rse: 0.0, meanX: mx, sxx: 0.0, n: m }
+        } else {
+            let slope = cellGet(sxy) / cellGet(sxx);
+            let intercept = my - slope * mx;
+            let rss = cellNew(0.0);
+            let k = cellNew(0);
+            while (cellGet(k) < n) {
+                let x = arrayGet(xs, cellGet(k));
+                let y = arrayGet(ys, cellGet(k));
+                if (isFinite(x) && isFinite(y)) {
+                    let res = y - (intercept + slope * x);
+                    cellSet(rss, cellGet(rss) + res * res)
+                } else ();
+                cellSet(k, cellGet(k) + 1)
+            };
+            let rse = if (m > 2) sqrt(cellGet(rss) / intToFloat(m - 2)) else 0.0;
+            MkOlsFit {
+                valid: true,
+                slope: slope,
+                intercept: intercept,
+                xMin: cellGet(xMin),
+                xMax: cellGet(xMax),
+                rse: rse,
+                meanX: mx,
+                sxx: cellGet(sxx),
+                n: m,
+            }
+        }
+    }
+}
+
+/// Evaluate OLS regression line + 95% confidence band across `nGrid` points.
+pub def computeOlsCurve(xs: MutArray Float, ys: MutArray Float, n: Int, nGrid: Int): Vec SmoothPoint = {
+    let out = vecNew();
+    let fit = computeOls(xs, ys, n);
+    if (!fit.valid) out
+    else {
+        let g = if (nGrid < 2) 2 else nGrid;
+        let i = cellNew(0);
+        while (cellGet(i) < g) {
+            let t = intToFloat(cellGet(i)) / intToFloat(g - 1);
+            let x = fit.xMin + (fit.xMax - fit.xMin) * t;
+            let yHat = fit.intercept + fit.slope * x;
+            let dx = x - fit.meanX;
+            let se = if (fit.n > 2 && fit.sxx > 0.0) {
+                fit.rse * sqrt(1.0 / intToFloat(fit.n) + (dx * dx) / fit.sxx)
+            } else 0.0;
+            let half = 1.96 * se;
+            vecPush(out, MkSmoothPt { x: x, y: yHat, yLo: yHat - half, yHi: yHat + half });
+            cellSet(i, cellGet(i) + 1)
+        };
+        out
+    }
+}
+
+/// Tricube-weighted local linear regression (LOESS) + approximate 95% confidence band.
+pub def computeLoessCurve(xs: MutArray Float, ys: MutArray Float, n: Int, span: Float, nGrid: Int): Vec SmoothPoint = {
+    let out = vecNew();
+    // Filter finite pairs
+    let fx = vecNew();
+    let fy = vecNew();
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let x = arrayGet(xs, cellGet(i));
+        let y = arrayGet(ys, cellGet(i));
+        if (isFinite(x) && isFinite(y)) {
+            vecPush(fx, x);
+            vecPush(fy, y)
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    let m = vecLen(fx);
+    if (m < 3) computeOlsCurve(xs, ys, n, nGrid)
+    else {
+        let ax = arrayNew(m, 0.0);
+        let ay = arrayNew(m, 0.0);
+        let idxs = arrayNew(m, 0);
+        let k = cellNew(0);
+        while (cellGet(k) < m) {
+            arraySet(ax, cellGet(k), vecGetOr(fx, cellGet(k), 0.0));
+            arraySet(ay, cellGet(k), vecGetOr(fy, cellGet(k), 0.0));
+            arraySet(idxs, cellGet(k), cellGet(k));
+            cellSet(k, cellGet(k) + 1)
+        };
+        // Sort by x
+        let xKeys = arrayNew(m, 0.0);
+        let k2 = cellNew(0);
+        while (cellGet(k2) < m) {
+            arraySet(xKeys, cellGet(k2), arrayGet(ax, cellGet(k2)));
+            cellSet(k2, cellGet(k2) + 1)
+        };
+        sortIndicesByKey(xKeys, idxs, m);
+        let sx = arrayNew(m, 0.0);
+        let sy = arrayNew(m, 0.0);
+        let k3 = cellNew(0);
+        while (cellGet(k3) < m) {
+            let orig = arrayGet(idxs, cellGet(k3));
+            arraySet(sx, cellGet(k3), arrayGet(ax, orig));
+            arraySet(sy, cellGet(k3), arrayGet(ay, orig));
+            cellSet(k3, cellGet(k3) + 1)
+        };
+        let xMin = arrayGet(sx, 0);
+        let xMax = arrayGet(sx, m - 1);
+        if (xMax <= xMin) out
+        else {
+            let sp = if (span < 0.15) 0.15 else if (span > 1.0) 1.0 else span;
+            let q0 = floatToInt(floor(sp * intToFloat(m) + 0.5));
+            let q = if (q0 < 3) 3 else if (q0 > m) m else q0;
+            let g = if (nGrid < 4) 4 else nGrid;
+            let dists = arrayNew(m, 0.0);
+            let gi = cellNew(0);
+            while (cellGet(gi) < g) {
+                let x0 = xMin + (xMax - xMin) * intToFloat(cellGet(gi)) / intToFloat(g - 1);
+                // Compute distances to x0 and find q-th smallest distance
+                let j = cellNew(0);
+                while (cellGet(j) < m) {
+                    arraySet(dists, cellGet(j), abs(arrayGet(sx, cellGet(j)) - x0));
+                    cellSet(j, cellGet(j) + 1)
+                };
+                sortFloats(dists, m);
+                let h = arrayGet(dists, q - 1);
+                let hSafe = if (h <= 1.0e-12) (xMax - xMin) * 0.1 else h;
+
+                // Weighted linear regression around x0
+                let sw = cellNew(0.0);
+                let swx = cellNew(0.0);
+                let swy = cellNew(0.0);
+                let swxx = cellNew(0.0);
+                let swxy = cellNew(0.0);
+                let sw2 = cellNew(0.0);
+                let j2 = cellNew(0);
+                while (cellGet(j2) < m) {
+                    let dx = arrayGet(sx, cellGet(j2)) - x0;
+                    let u = abs(dx) / hSafe;
+                    if (u < 1.0) {
+                        let tmp = 1.0 - u * u * u;
+                        let w = tmp * tmp * tmp;
+                        let yv = arrayGet(sy, cellGet(j2));
+                        cellSet(sw, cellGet(sw) + w);
+                        cellSet(sw2, cellGet(sw2) + w * w);
+                        cellSet(swx, cellGet(swx) + w * dx);
+                        cellSet(swy, cellGet(swy) + w * yv);
+                        cellSet(swxx, cellGet(swxx) + w * dx * dx);
+                        cellSet(swxy, cellGet(swxy) + w * dx * yv)
+                    } else ();
+                    cellSet(j2, cellGet(j2) + 1)
+                };
+                let wSum = cellGet(sw);
+                if (wSum > 1.0e-12) {
+                    let det = wSum * cellGet(swxx) - cellGet(swx) * cellGet(swx);
+                    let (a0, a1) = if (abs(det) > 1.0e-15) {
+                        let b0 = (cellGet(swxx) * cellGet(swy) - cellGet(swx) * cellGet(swxy)) / det;
+                        let b1 = (wSum * cellGet(swxy) - cellGet(swx) * cellGet(swy)) / det;
+                        (b0, b1)
+                    } else (cellGet(swy) / wSum, 0.0);
+                    // Local weighted residual variance for approximate SE band
+                    let wRss = cellNew(0.0);
+                    let j3 = cellNew(0);
+                    while (cellGet(j3) < m) {
+                        let dx = arrayGet(sx, cellGet(j3)) - x0;
+                        let u = abs(dx) / hSafe;
+                        if (u < 1.0) {
+                            let tmp = 1.0 - u * u * u;
+                            let w = tmp * tmp * tmp;
+                            let res = arrayGet(sy, cellGet(j3)) - (a0 + a1 * dx);
+                            cellSet(wRss, cellGet(wRss) + w * res * res)
+                        } else ();
+                        cellSet(j3, cellGet(j3) + 1)
+                    };
+                    let effN = if (cellGet(sw2) > 1.0e-12) (wSum * wSum) / cellGet(sw2) else 1.0;
+                    let se = if (effN > 2.5) sqrt((cellGet(wRss) / wSum) / (effN - 2.0)) else 0.0;
+                    let half = 1.96 * se;
+                    vecPush(out, MkSmoothPt { x: x0, y: a0, yLo: a0 - half, yHi: a0 + half })
+                } else ();
+                cellSet(gi, cellGet(gi) + 1)
+            };
+            out
+        }
+    }
+}
+
+/// Rolling / moving-average smooth (sorted by x) with local rolling std band.
+pub def computeRollingCurve(xs: MutArray Float, ys: MutArray Float, n: Int, window: Int): Vec SmoothPoint = {
+    let out = vecNew();
+    let fx = vecNew();
+    let fy = vecNew();
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let x = arrayGet(xs, cellGet(i));
+        let y = arrayGet(ys, cellGet(i));
+        if (isFinite(x) && isFinite(y)) {
+            vecPush(fx, x);
+            vecPush(fy, y)
+        } else ();
+        cellSet(i, cellGet(i) + 1)
+    };
+    let m = vecLen(fx);
+    if (m == 0) out
+    else {
+        let keys = arrayNew(m, 0.0);
+        let idxs = arrayNew(m, 0);
+        let k = cellNew(0);
+        while (cellGet(k) < m) {
+            arraySet(keys, cellGet(k), vecGetOr(fx, cellGet(k), 0.0));
+            arraySet(idxs, cellGet(k), cellGet(k));
+            cellSet(k, cellGet(k) + 1)
+        };
+        sortIndicesByKey(keys, idxs, m);
+        let w = if (window < 1) 1 else window;
+        let j = cellNew(0);
+        while (cellGet(j) < m) {
+            let cur = cellGet(j);
+            let lo = if (cur - w + 1 < 0) 0 else cur - w + 1;
+            let cnt = cur - lo + 1;
+            let sum = cellNew(0.0);
+            let p = cellNew(lo);
+            while (cellGet(p) <= cur) {
+                cellSet(sum, cellGet(sum) + vecGetOr(fy, arrayGet(idxs, cellGet(p)), 0.0));
+                cellSet(p, cellGet(p) + 1)
+            };
+            let mean = cellGet(sum) / intToFloat(cnt);
+            let sq = cellNew(0.0);
+            let p2 = cellNew(lo);
+            while (cellGet(p2) <= cur) {
+                let d = vecGetOr(fy, arrayGet(idxs, cellGet(p2)), 0.0) - mean;
+                cellSet(sq, cellGet(sq) + d * d);
+                cellSet(p2, cellGet(p2) + 1)
+            };
+            let sd = if (cnt > 1) sqrt(cellGet(sq) / intToFloat(cnt - 1)) else 0.0;
+            let se = sd / sqrt(intToFloat(cnt));
+            let xv = vecGetOr(fx, arrayGet(idxs, cur), 0.0);
+            vecPush(out, MkSmoothPt { x: xv, y: mean, yLo: mean - 1.96 * se, yHi: mean + 1.96 * se });
+            cellSet(j, cur + 1)
+        };
+        out
+    }
+}
+
+// ---- Gaussian Kernel Density Estimation (KDE) ----
+
+pub data DensityPoint {
+    MkDensityPt {
+        x: Float,
+        density: Float,
+    },
+}
+
+/// Gaussian KDE with optional trim to `[min, max]` of the sample (used by `geomViolin`).
+pub def computeKdeEx(vals: MutArray Float, n: Int, nGrid: Int, bwAdjust: Float, trim: Bool): Vec DensityPoint = {
+    let out = vecNew();
+    let (sorted, m) = collectSortedFinite(vals, n);
+    if (m < 2) out
+    else {
+        let sum = cellNew(0.0);
+        let i = cellNew(0);
+        while (cellGet(i) < m) {
+            cellSet(sum, cellGet(sum) + arrayGet(sorted, cellGet(i)));
+            cellSet(i, cellGet(i) + 1)
+        };
+        let mean = cellGet(sum) / intToFloat(m);
+        let varAcc = cellNew(0.0);
+        let i2 = cellNew(0);
+        while (cellGet(i2) < m) {
+            let d = arrayGet(sorted, cellGet(i2)) - mean;
+            cellSet(varAcc, cellGet(varAcc) + d * d);
+            cellSet(i2, cellGet(i2) + 1)
+        };
+        let sd = sqrt(cellGet(varAcc) / intToFloat(m - 1));
+        let iqr = sortedQuantile(sorted, m, 0.75) - sortedQuantile(sorted, m, 0.25);
+        let iqrSd = iqr / 1.34;
+        let sigma0 = if (iqrSd > 1.0e-12 && iqrSd < sd) iqrSd else sd;
+        let sigma = if (sigma0 > 1.0e-12) sigma0 else 1.0;
+        let adj = if (bwAdjust > 0.05) bwAdjust else 1.0;
+        let bw = 0.9 * sigma * pow(intToFloat(m), -0.2) * adj;
+        let bwSafe = if (bw > 1.0e-9) bw else 0.1;
+
+        let pad = if (trim) 0.0 else 2.5 * bwSafe;
+        let lo = arrayGet(sorted, 0) - pad;
+        let hi = arrayGet(sorted, m - 1) + pad;
+        let g = if (nGrid < 8) 8 else nGrid;
+        let normFactor = 1.0 / (intToFloat(m) * bwSafe * sqrt(2.0 * pi()));
+
+        let gi = cellNew(0);
+        while (cellGet(gi) < g) {
+            let xg = lo + (hi - lo) * intToFloat(cellGet(gi)) / intToFloat(g - 1);
+            let acc = cellNew(0.0);
+            let j = cellNew(0);
+            while (cellGet(j) < m) {
+                let u = (xg - arrayGet(sorted, cellGet(j))) / bwSafe;
+                if (abs(u) < 6.0) {
+                    cellSet(acc, cellGet(acc) + exp(-0.5 * u * u))
+                } else ();
+                cellSet(j, cellGet(j) + 1)
+            };
+            vecPush(out, MkDensityPt { x: xg, density: cellGet(acc) * normFactor });
+            cellSet(gi, cellGet(gi) + 1)
+        };
+        out
+    }
+}
+
+/// Gaussian KDE using Silverman's rule-of-thumb bandwidth (`bwAdjust` scales bandwidth).
+pub def computeKde(vals: MutArray Float, n: Int, nGrid: Int, bwAdjust: Float): Vec DensityPoint =
+    computeKdeEx(vals, n, nGrid, bwAdjust, false)
+
+// ---- Empirical Cumulative Distribution Function (ECDF) ----
+
+pub data EcdfPoint {
+    MkEcdfPt {
+        x: Float,
+        cdf: Float,
+    },
+}
+
+pub def computeEcdf(vals: MutArray Float, n: Int): Vec EcdfPoint = {
+    let out = vecNew();
+    let (sorted, m) = collectSortedFinite(vals, n);
+    if (m <= 0) out
+    else {
+        let mf = intToFloat(m);
+        let i = cellNew(0);
+        while (cellGet(i) < m) {
+            let k = cellGet(i);
+            vecPush(out, MkEcdfPt { x: arrayGet(sorted, k), cdf: intToFloat(k + 1) / mf });
+            cellSet(i, k + 1)
+        };
+        out
+    }
+}
+
+// ---- Normal Q-Q Quantiles (Acklam rational inverse normal CDF) ----
+
+/// Accurate inverse standard normal CDF `Phi^-1(p)` for `p in (0, 1)` (Acklam approximation).
+pub def normInvCdf(p: Float): Float = {
+    let pc = if (p < 1.0e-12) 1.0e-12 else if (p > 1.0 - 1.0e-12) 1.0 - 1.0e-12 else p;
+    let a1 = -39.69683028665376;
+    let a2 = 220.9460984245205;
+    let a3 = -275.9285104469687;
+    let a4 = 138.3577518672690;
+    let a5 = -30.66479806614716;
+    let a6 = 2.506628277459239;
+
+    let b1 = -54.47609879822406;
+    let b2 = 161.5858368580409;
+    let b3 = -155.6989798598866;
+    let b4 = 66.80131188771972;
+    let b5 = -13.28068155288572;
+
+    let c1 = -0.007784894002430293;
+    let c2 = -0.3223964580411365;
+    let c3 = -2.400758277161838;
+    let c4 = -2.549732539343734;
+    let c5 = 4.374664141464968;
+    let c6 = 2.938163982698783;
+
+    let d1 = 0.007784695709041462;
+    let d2 = 0.3224671290700398;
+    let d3 = 2.445134137142996;
+    let d4 = 3.754408661907416;
+
+    let pLow = 0.02425;
+    let pHigh = 1.0 - pLow;
+    if (pc < pLow) {
+        let q = sqrt(-2.0 * log(pc));
+        (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
+            ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+    } else if (pc <= pHigh) {
+        let q = pc - 0.5;
+        let r = q * q;
+        (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q /
+            (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1.0)
+    } else {
+        let q = sqrt(-2.0 * log(1.0 - pc));
+        0.0 - (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
+            ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+    }
+}
+
+pub data QqPoint {
+    MkQqPt {
+        theoretical: Float,
+        sample: Float,
+    },
+}
+
+pub def computeQq(vals: MutArray Float, n: Int): Vec QqPoint = {
+    let out = vecNew();
+    let (sorted, m) = collectSortedFinite(vals, n);
+    if (m <= 0) out
+    else {
+        let mf = intToFloat(m);
+        let i = cellNew(0);
+        while (cellGet(i) < m) {
+            let k = cellGet(i);
+            let p = (intToFloat(k) + 0.5) / mf;
+            vecPush(out, MkQqPt { theoretical: normInvCdf(p), sample: arrayGet(sorted, k) });
+            cellSet(i, k + 1)
+        };
+        out
+    }
+}

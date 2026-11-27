@@ -1,0 +1,192 @@
+// Pure-Geisha SVG Backend (`plot.svg`).
+// Zero external dependencies; iterative point serialization (no stack overflow on large datasets).
+// Works identically on native, wasm32, and iOS.
+
+use std.buf.{StringBuf, bufNew, bufPushByte, bufPushStr, bufToString}
+use std.str.{intToStr, floatToStr}
+use std.vec.{Vec, vecLen, vecGetOr}
+use std.result.Result
+use std.math.{abs, floor}
+use sys.fs.writeFile
+use plot.table.{isFinite}
+use plot.color.{Color, colorToHex}
+use plot.scene.{
+    PlotScene, DrawCmd, Point2, Pt,
+    LineStyle, LineSolid, LineDashed, LineDotted, LineDotDash,
+    TextAnchor, AnchorStart, AnchorMiddle, AnchorEnd,
+    CmdRect, CmdCircle, CmdLine, CmdPolyline, CmdPolygon, CmdText, CmdClipPush, CmdClipPop
+}
+
+// Overflow-safe 2-decimal formatter for compact SVG coordinates.
+def fmt2(v: Float): String =
+    if (!isFinite(v)) "0"
+    else {
+        let a = abs(v);
+        if (a >= 1.0e7) {
+            floatToStr(v)
+        } else {
+            let neg = v < 0.0;
+            let scaled = floatToInt(floor(a * 100.0 + 0.5));
+            let whole = scaled / 100;
+            let frac = scaled % 100;
+            let sign = if (neg && scaled > 0) "-" else "";
+            if (frac == 0) sign + intToStr(whole)
+            else if (frac % 10 == 0) sign + intToStr(whole) + "." + intToStr(frac / 10)
+            else if (frac < 10) sign + intToStr(whole) + ".0" + intToStr(frac)
+            else sign + intToStr(whole) + "." + intToStr(frac)
+        }
+    }
+
+def pushXmlEscaped(out: StringBuf, s: String): Void = {
+    let n = strLen(s);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let b = strByteAt(s, cellGet(i));
+        if (b == 38) bufPushStr(out, "&amp;")
+        else if (b == 60) bufPushStr(out, "&lt;")
+        else if (b == 62) bufPushStr(out, "&gt;")
+        else if (b == 34) bufPushStr(out, "&quot;")
+        else if (b == 39) bufPushStr(out, "&#39;")
+        else bufPushByte(out, b);
+        cellSet(i, cellGet(i) + 1)
+    }
+}
+
+def pushFillAttrs(out: StringBuf, c: Color): Void =
+    if (c.a <= 0.001) {
+        bufPushStr(out, " fill=\"none\"")
+    } else {
+        bufPushStr(out, " fill=\"" + colorToHex(c) + "\"");
+        if (c.a < 0.999) {
+            bufPushStr(out, " fill-opacity=\"" + fmt2(c.a) + "\"")
+        } else ()
+    }
+
+def pushLineStyleAttr(out: StringBuf, ls: LineStyle): Void = match ls {
+    LineSolid -> (),
+    LineDashed -> bufPushStr(out, " stroke-dasharray=\"6,4\""),
+    LineDotted -> bufPushStr(out, " stroke-dasharray=\"2,3\""),
+    LineDotDash -> bufPushStr(out, " stroke-dasharray=\"6,3,2,3\""),
+}
+
+def pushStrokeAttrs(out: StringBuf, c: Color, w: Float, ls: LineStyle): Void =
+    if (c.a <= 0.001 || w <= 0.0) {
+        bufPushStr(out, " stroke=\"none\"")
+    } else {
+        bufPushStr(out, " stroke=\"" + colorToHex(c) + "\" stroke-width=\"" + fmt2(w) + "\"");
+        if (c.a < 0.999) {
+            bufPushStr(out, " stroke-opacity=\"" + fmt2(c.a) + "\"")
+        } else ();
+        pushLineStyleAttr(out, ls)
+    }
+
+def pushPointsVec(out: StringBuf, pts: Vec Point2): Void = {
+    let n = vecLen(pts);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let k = cellGet(i);
+        if (k > 0) bufPushByte(out, 32) else ();
+        let Pt(x, y) = vecGetOr(pts, k, Pt(0.0, 0.0));
+        bufPushStr(out, fmt2(x) + "," + fmt2(y));
+        cellSet(i, k + 1)
+    }
+}
+
+def anchorStr(a: TextAnchor): String = match a {
+    AnchorStart -> "start",
+    AnchorMiddle -> "middle",
+    AnchorEnd -> "end",
+}
+
+pub def sceneToSvg(scene: PlotScene): String = {
+    let defs = bufNew();
+    let body = bufNew();
+    let clipSeq = cellNew(0);
+    let n = vecLen(scene.cmds);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let cmd = vecGetOr(scene.cmds, cellGet(i), CmdClipPop);
+        match cmd {
+            CmdRect { x, y, w, h, rx, fill, stroke, strokeWidth } -> {
+                bufPushStr(body, "  <rect x=\"" + fmt2(x) + "\" y=\"" + fmt2(y)
+                    + "\" width=\"" + fmt2(w) + "\" height=\"" + fmt2(h) + "\"");
+                if (rx > 0.01) bufPushStr(body, " rx=\"" + fmt2(rx) + "\"") else ();
+                pushFillAttrs(body, fill);
+                pushStrokeAttrs(body, stroke, strokeWidth, LineSolid);
+                bufPushStr(body, "/>\n")
+            },
+            CmdCircle { cx, cy, r, fill, stroke, strokeWidth } -> {
+                bufPushStr(body, "  <circle cx=\"" + fmt2(cx) + "\" cy=\"" + fmt2(cy)
+                    + "\" r=\"" + fmt2(r) + "\"");
+                pushFillAttrs(body, fill);
+                pushStrokeAttrs(body, stroke, strokeWidth, LineSolid);
+                bufPushStr(body, "/>\n")
+            },
+            CmdLine { x1, y1, x2, y2, stroke, strokeWidth, lineStyle } -> {
+                bufPushStr(body, "  <line x1=\"" + fmt2(x1) + "\" y1=\"" + fmt2(y1)
+                    + "\" x2=\"" + fmt2(x2) + "\" y2=\"" + fmt2(y2) + "\"");
+                pushStrokeAttrs(body, stroke, strokeWidth, lineStyle);
+                bufPushStr(body, "/>\n")
+            },
+            CmdPolyline { pts, stroke, strokeWidth, lineStyle } -> {
+                bufPushStr(body, "  <polyline fill=\"none\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"");
+                pushPointsVec(body, pts);
+                bufPushStr(body, "\"");
+                pushStrokeAttrs(body, stroke, strokeWidth, lineStyle);
+                bufPushStr(body, "/>\n")
+            },
+            CmdPolygon { pts, fill, stroke, strokeWidth } -> {
+                bufPushStr(body, "  <polygon points=\"");
+                pushPointsVec(body, pts);
+                bufPushStr(body, "\"");
+                pushFillAttrs(body, fill);
+                pushStrokeAttrs(body, stroke, strokeWidth, LineSolid);
+                bufPushStr(body, "/>\n")
+            },
+            CmdText { x, y, text, size, bold, color, anchor, rotateDeg } -> {
+                bufPushStr(body, "  <text x=\"" + fmt2(x) + "\" y=\"" + fmt2(y)
+                    + "\" font-family=\"-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif\""
+                    + " font-size=\"" + fmt2(size) + "\""
+                    + (if (bold) " font-weight=\"600\"" else " font-weight=\"400\"")
+                    + " text-anchor=\"" + anchorStr(anchor) + "\""
+                    + " dominant-baseline=\"central\"");
+                pushFillAttrs(body, color);
+                if (abs(rotateDeg) > 0.01) {
+                    bufPushStr(body, " transform=\"rotate(" + fmt2(rotateDeg) + " " + fmt2(x) + " " + fmt2(y) + ")\"")
+                } else ();
+                bufPushStr(body, ">");
+                pushXmlEscaped(body, text);
+                bufPushStr(body, "</text>\n")
+            },
+            CmdClipPush { x, y, w, h } -> {
+                let cid = cellGet(clipSeq) + 1;
+                cellSet(clipSeq, cid);
+                let idStr = "cp" + intToStr(cid);
+                bufPushStr(defs, "    <clipPath id=\"" + idStr + "\"><rect x=\""
+                    + fmt2(x) + "\" y=\"" + fmt2(y) + "\" width=\""
+                    + fmt2(w) + "\" height=\"" + fmt2(h) + "\"/></clipPath>\n");
+                bufPushStr(body, "  <g clip-path=\"url(#" + idStr + ")\">\n")
+            },
+            CmdClipPop -> {
+                bufPushStr(body, "  </g>\n")
+            },
+        };
+        cellSet(i, cellGet(i) + 1)
+    };
+
+    let out = bufNew();
+    bufPushStr(out, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""
+        + fmt2(scene.width) + "\" height=\"" + fmt2(scene.height)
+        + "\" viewBox=\"0 0 " + fmt2(scene.width) + " " + fmt2(scene.height) + "\">\n");
+    if (cellGet(clipSeq) > 0) {
+        bufPushStr(out, "  <defs>\n");
+        bufPushStr(out, bufToString(defs));
+        bufPushStr(out, "  </defs>\n")
+    } else ();
+    bufPushStr(out, bufToString(body));
+    bufPushStr(out, "</svg>\n");
+    bufToString(out)
+}
+
+pub def sceneSaveSvg(scene: PlotScene, path: String): Result Void String =
+    writeFile(path, sceneToSvg(scene))
