@@ -23,9 +23,9 @@ pub data ScaleTransform {
     TransTime,
 }
 
-pub def log10(x: Float): Float = log(x) / log(10.0)
+pub verified def log10(x: Float): Float = log(x) / log(10.0)
 
-pub def applyTransform(tr: ScaleTransform, v: Float): Float =
+pub verified def applyTransform(tr: ScaleTransform, v: Float): Float =
     if (!isFinite(v)) nanVal()
     else match tr {
         TransLinear -> v,
@@ -41,7 +41,7 @@ pub def applyTransform(tr: ScaleTransform, v: Float): Float =
         TransTime -> v,
     }
 
-pub def invertTransform(tr: ScaleTransform, tv: Float): Float =
+pub verified def invertTransform(tr: ScaleTransform, tv: Float): Float =
     if (!isFinite(tv)) nanVal()
     else match tr {
         TransLinear -> tv,
@@ -80,7 +80,7 @@ pub data TickFormat {
 
 /// Format float with up to `decimals` digits, trimming trailing zeros.
 /// Overflow-safe for very large floats (`|v| >= 1e14`).
-pub def fmtFixed(v: Float, decimals: Int): String =
+pub verified def fmtFixed(v: Float, decimals: Int): String =
     if (!isFinite(v)) {
         if (isNan(v)) "NaN" else if (v > 0.0) "Inf" else "-Inf"
     } else {
@@ -90,14 +90,20 @@ pub def fmtFixed(v: Float, decimals: Int): String =
             fmtSci(v, 2)
         } else {
             let neg = v < 0.0;
-            let scale = pow(10.0, intToFloat(dec));
+            let iscale = if (dec <= 0) 1
+                else if (dec == 1) 10
+                else if (dec == 2) 100
+                else if (dec == 3) 1000
+                else if (dec == 4) 10000
+                else if (dec == 5) 100000
+                else 1000000;
+            let scale = intToFloat(iscale);
             let scaledF = floor(a * scale + 0.5);
             // Split integer/fraction in Float before int conversion to avoid 32-bit Int overflow
             if (scaledF >= 2.0e9) {
                 fmtSci(v, 2)
             } else {
                 let scaled = floatToInt(scaledF);
-                let iscale = floatToInt(scale + 0.5);
                 let sign = if (neg && scaled > 0) "-" else "";
                 if (dec <= 0 || iscale <= 1) {
                     sign + intToStr(scaled)
@@ -127,7 +133,7 @@ pub def fmtFixed(v: Float, decimals: Int): String =
     }
 
 /// Format float in scientific notation, e.g. `1.25e-5` or `3.4e9`.
-pub def fmtSci(v: Float, decimals: Int): String =
+pub verified def fmtSci(v: Float, decimals: Int): String =
     if (!isFinite(v)) {
         if (isNan(v)) "NaN" else if (v > 0.0) "Inf" else "-Inf"
     } else if (abs(v) < 1.0e-300) {
@@ -143,7 +149,7 @@ pub def fmtSci(v: Float, decimals: Int): String =
     }
 
 /// Compact human-readable SI suffixes (`k`, `M`, `B`, `T`).
-pub def fmtCompact(v: Float): String =
+pub verified def fmtCompact(v: Float): String =
     if (!isFinite(v)) "NaN"
     else {
         let a = abs(v);
@@ -156,7 +162,7 @@ pub def fmtCompact(v: Float): String =
     }
 
 /// Clean default auto-formatter for numeric axis ticks (handles tiny & huge values safely).
-pub def fmtTick(v: Float): String =
+pub verified def fmtTick(v: Float): String =
     if (!isFinite(v)) {
         if (isNan(v)) "NaN" else if (v > 0.0) "Inf" else "-Inf"
     } else {
@@ -174,7 +180,7 @@ pub def fmtTick(v: Float): String =
     }
 
 /// Format a data-space tick value according to `TickFormat`.
-pub def formatTickValue(fmt: TickFormat, v: Float): String = match fmt {
+pub verified def formatTickValue(fmt: TickFormat, v: Float): String = match fmt {
     FmtAuto -> fmtTick(v),
     FmtFixed(d) -> fmtFixed(v, d),
     FmtPercent(d) -> fmtFixed(v * 100.0, d) + "%",
@@ -199,7 +205,7 @@ pub def formatTickValue(fmt: TickFormat, v: Float): String = match fmt {
 
 // ---- Heckbert Nice Tick Generation ----
 
-def niceNum(range: Float, round: Bool): Float = {
+verified def niceNum(range: Float, round: Bool): Float = {
     let safeR = if (!isFinite(range) || range <= 0.0) 1.0 else range;
     let exp = floor(log10(safeR));
     let f = safeR / pow(10.0, exp);
@@ -214,7 +220,8 @@ def niceNum(range: Float, round: Bool): Float = {
         else if (f <= 5.0) 5.0
         else 10.0
     };
-    nf * pow(10.0, exp)
+    let r = nf * pow(10.0, exp);
+    if (r > 0.0) r else 1.0
 }
 
 pub data TickSpec {
@@ -228,7 +235,7 @@ pub data TickSpec {
 }
 
 /// Heckbert nice-number axis tick generator (NaN & Inf safe).
-pub def niceTicks(dMin: Float, dMax: Float, maxTicks: Int): TickSpec = {
+pub verified def niceTicks(dMin: Float, dMax: Float, maxTicks: Int): TickSpec = {
     let lo0 = if (!isFinite(dMin)) 0.0 else dMin;
     let hi0 = if (!isFinite(dMax)) 1.0 else dMax;
     let lo = if (lo0 == hi0) lo0 - 1.0 else if (lo0 < hi0) lo0 else hi0;
@@ -252,7 +259,7 @@ pub def niceTicks(dMin: Float, dMax: Float, maxTicks: Int): TickSpec = {
 }
 
 /// Nice ticks in log10 space (ticks returned are in transformed log10 coordinates).
-pub def niceLog10Ticks(dMin: Float, dMax: Float): TickSpec = {
+pub verified def niceLog10Ticks(dMin: Float, dMax: Float): TickSpec = {
     let lo0 = if (!isFinite(dMin) || dMin <= 0.0) 1.0 else dMin;
     let hi0 = if (!isFinite(dMax) || dMax <= lo0) lo0 * 10.0 else dMax;
     let eMin = floor(log10(lo0));
@@ -271,7 +278,7 @@ pub def niceLog10Ticks(dMin: Float, dMax: Float): TickSpec = {
 }
 
 /// Nice ticks in symlog space (returns transformed coordinates; includes 0 and ±powers of 10).
-pub def niceSymlogTicks(dMin: Float, dMax: Float, linthresh: Float): TickSpec = {
+pub verified def niceSymlogTicks(dMin: Float, dMax: Float, linthresh: Float): TickSpec = {
     let lt = if (linthresh > 1.0e-12) linthresh else 1.0;
     let tr = TransSymlog(lt);
     let lo0 = if (!isFinite(dMin)) -10.0 else dMin;
@@ -307,7 +314,7 @@ pub def niceSymlogTicks(dMin: Float, dMax: Float, linthresh: Float): TickSpec = 
 }
 
 /// Nice ticks for Unix epoch timestamps (UTC), selecting calendar-aligned intervals & format.
-pub def niceTimeTicks(loSec: Float, hiSec: Float, maxTicks: Int): TickSpec = {
+pub verified def niceTimeTicks(loSec: Float, hiSec: Float, maxTicks: Int): TickSpec = {
     let lo0 = if (!isFinite(loSec)) 0.0 else loSec;
     let hi0 = if (!isFinite(hiSec)) lo0 + 86400.0 else hiSec;
     let lo = if (lo0 == hi0) lo0 - 43200.0 else if (lo0 < hi0) lo0 else hi0;
@@ -381,13 +388,17 @@ pub def niceTimeTicks(loSec: Float, hiSec: Float, maxTicks: Int): TickSpec = {
 // ---- UTF-8 Text Width Estimation (Latin + CJK aware) ----
 
 /// Estimate rendered text width in pixels for dynamic padding, collision avoidance, and legends.
-pub def estimateTextWidth(s: String, fontSize: Float, bold: Bool): Float = {
+pub verified def estimateTextWidth(s: String, fontSize: Float, bold: Bool): Float = {
     let n = strLen(s);
     let ems = cellNew(0.0);
     let i = cellNew(0);
-    while (cellGet(i) < n) {
-        let b = strByteAt(s, cellGet(i));
-        if (b < 128) {
+    while (cellGet(i) < n)
+        invariant 0 <= cellGet(i) && cellGet(i) <= n
+        decreases n - cellGet(i)
+    {
+        let k = cellGet(i);
+        let b = strByteAt(s, k);
+        let step = if (b < 128) {
             // ASCII width heuristics
             let w = if (b == 105 || b == 108 || b == 46 || b == 44 || b == 58 || b == 59 || b == 33 || b == 124 || b == 39) 0.30
                 else if (b == 32 || b == 45 || b == 40 || b == 41 || b == 91 || b == 93 || b == 102 || b == 116 || b == 114) 0.38
@@ -395,20 +406,21 @@ pub def estimateTextWidth(s: String, fontSize: Float, bold: Bool): Float = {
                 else if (b >= 65 && b <= 90) 0.68
                 else 0.56;
             cellSet(ems, cellGet(ems) + w);
-            cellSet(i, cellGet(i) + 1)
+            1
         } else if (b >= 240) {
             cellSet(ems, cellGet(ems) + 1.0);
-            cellSet(i, cellGet(i) + 4)
+            4
         } else if (b >= 224) {
             // 3-byte UTF-8 (mostly CJK)
             cellSet(ems, cellGet(ems) + 1.0);
-            cellSet(i, cellGet(i) + 3)
+            3
         } else if (b >= 192) {
             cellSet(ems, cellGet(ems) + 0.62);
-            cellSet(i, cellGet(i) + 2)
+            2
         } else {
-            cellSet(i, cellGet(i) + 1)
-        }
+            1
+        };
+        if (k <= n - step) cellSet(i, k + step) else cellSet(i, n)
     };
     let boldMul = if (bold) 1.06 else 1.0;
     cellGet(ems) * fontSize * boldMul
@@ -416,39 +428,49 @@ pub def estimateTextWidth(s: String, fontSize: Float, bold: Bool): Float = {
 
 // ---- Discrete Label Utilities ----
 
-pub def distinctStrings(arr: MutArray String, n: Int): Vec String = {
+pub verified def distinctStrings(arr: MutArray String, n: Int): Vec String = {
+    let len = arrayLen(arr);
+    let lim = if (n <= 0) 0 else if (n > len) len else n;
     let seen = strMapNew();
     let out = vecNew();
     let i = cellNew(0);
-    while (cellGet(i) < n) {
-        let s = arrayGet(arr, cellGet(i));
+    while (cellGet(i) < lim)
+        invariant 0 <= cellGet(i) && cellGet(i) <= lim
+        decreases lim - cellGet(i)
+    {
+        let k = cellGet(i);
+        let s = arrayGet(arr, k);
         if (!strMapContains(seen, s)) {
             strMapInsert(seen, s, vecLen(out));
             vecPush(out, s)
         } else ();
-        cellSet(i, cellGet(i) + 1)
+        cellSet(i, k + 1)
     };
     out
 }
 
-pub def distinctStringsIndexed(arr: MutArray String, rows: Vec Int): Vec String = {
+pub verified def distinctStringsIndexed(arr: MutArray String, rows: Vec Int): Vec String = {
+    let len = arrayLen(arr);
     let seen = strMapNew();
     let out = vecNew();
     let n = vecLen(rows);
     let i = cellNew(0);
     while (cellGet(i) < n) {
-        let r = vecGetOr(rows, cellGet(i), 0);
-        let s = arrayGet(arr, r);
-        if (!strMapContains(seen, s)) {
-            strMapInsert(seen, s, vecLen(out));
-            vecPush(out, s)
+        let k = cellGet(i);
+        let r = vecGetOr(rows, k, 0);
+        if (r >= 0 && r < len) {
+            let s = arrayGet(arr, r);
+            if (!strMapContains(seen, s)) {
+                strMapInsert(seen, s, vecLen(out));
+                vecPush(out, s)
+            } else ()
         } else ();
-        cellSet(i, cellGet(i) + 1)
+        cellSet(i, k + 1)
     };
     out
 }
 
-pub def indexOfString(cats: Vec String, target: String): Int = {
+pub verified def indexOfString(cats: Vec String, target: String): Int = {
     let n = vecLen(cats);
     let i = cellNew(0);
     let found = cellNew(0 - 1);

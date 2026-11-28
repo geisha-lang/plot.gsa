@@ -33,52 +33,60 @@ pub data PaletteKind {
     PalGradient2(Color, Color, Color),
 }
 
-pub def rgb(r: Int, g: Int, b: Int): Color =
-    Rgba { r: clampByte(r), g: clampByte(g), b: clampByte(b), a: 1.0 }
+pub verified def rgb(r: Int, g: Int, b: Int): Color
+    ensures res -> 0 <= res.r && res.r <= 255 && 0 <= res.g && res.g <= 255 && 0 <= res.b && res.b <= 255
+= Rgba { r: clampByte(r), g: clampByte(g), b: clampByte(b), a: 1.0 }
 
-pub def rgba(r: Int, g: Int, b: Int, a: Float): Color =
-    Rgba { r: clampByte(r), g: clampByte(g), b: clampByte(b), a: clampAlpha(a) }
+pub verified def rgba(r: Int, g: Int, b: Int, a: Float): Color
+    ensures res -> 0 <= res.r && res.r <= 255 && 0 <= res.g && res.g <= 255 && 0 <= res.b && res.b <= 255
+= Rgba { r: clampByte(r), g: clampByte(g), b: clampByte(b), a: clampAlpha(a) }
 
-pub def withAlpha(c: Color, alpha: Float): Color =
+pub verified def withAlpha(c: Color, alpha: Float): Color =
     Rgba { r: c.r, g: c.g, b: c.b, a: clampAlpha(alpha) }
 
-pub def transparent(): Color = Rgba { r: 0, g: 0, b: 0, a: 0.0 }
+pub verified def transparent(): Color
+    ensures res -> res.r == 0 && res.g == 0 && res.b == 0
+= Rgba { r: 0, g: 0, b: 0, a: 0.0 }
 
-def clampByte(x: Int): Int =
-    if (x < 0) 0 else if (x > 255) 255 else x
+verified def clampByte(x: Int): Int
+    ensures res -> 0 <= res && res <= 255
+= if (x < 0) 0 else if (x > 255) 255 else x
 
-def clampAlpha(x: Float): Float =
+verified def clampAlpha(x: Float): Float =
     if (x < 0.0) 0.0 else if (x > 1.0) 1.0 else x
 
-def hexDigitVal(b: Int): Int =
-    if (b >= 48 && b <= 57) b - 48
+verified def hexDigitVal(b: Int): Int
+    ensures res -> 0 <= res && res <= 15
+= if (b >= 48 && b <= 57) b - 48
     else if (b >= 65 && b <= 70) b - 55
     else if (b >= 97 && b <= 102) b - 87
     else 0
 
-def hexByte(s: String, off: Int): Int =
-    hexDigitVal(strByteAt(s, off)) * 16 + hexDigitVal(strByteAt(s, off + 1))
+verified def hexByte(s: String, off: Int): Int
+    requires 0 <= off && off < strLen(s) - 1
+    ensures res -> 0 <= res && res <= 255
+= hexDigitVal(strByteAt(s, off)) * 16 + hexDigitVal(strByteAt(s, off + 1))
 
-pub def hex(s: String): Color = {
+pub verified def hex(s: String): Color = {
     let off = if (strStartsWith(s, "#")) 1 else 0;
     let n = strLen(s) - off;
-    if (n >= 8) {
+    if (n >= 8 && off >= 0) {
         let r = hexByte(s, off);
         let g = hexByte(s, off + 2);
         let b = hexByte(s, off + 4);
         let a = intToFloat(hexByte(s, off + 6)) / 255.0;
         rgba(r, g, b, a)
-    } else if (n >= 6) {
+    } else if (n >= 6 && off >= 0) {
         rgb(hexByte(s, off), hexByte(s, off + 2), hexByte(s, off + 4))
     } else {
         rgb(37, 99, 235)
     }
 }
 
-def hexNibble(n: Int): Int =
+verified def hexNibble(n: Int): Int =
     if (n < 10) 48 + n else 87 + n
 
-pub def colorToHex(c: Color): String = {
+pub verified def colorToHex(c: Color): String = {
     let out = bufNew();
     bufPushByte(out, 35); // '#'
     bufPushByte(out, hexNibble(c.r / 16));
@@ -90,7 +98,9 @@ pub def colorToHex(c: Color): String = {
     bufToString(out)
 }
 
-pub def lerpColor(c0: Color, c1: Color, t: Float): Color = {
+pub verified def lerpColor(c0: Color, c1: Color, t: Float): Color
+    ensures res -> 0 <= res.r && res.r <= 255 && 0 <= res.g && res.g <= 255 && 0 <= res.b && res.b <= 255
+= {
     let u = clampAlpha(t);
     let r = floatToInt(intToFloat(c0.r) + (intToFloat(c1.r) - intToFloat(c0.r)) * u + 0.5);
     let g = floatToInt(intToFloat(c0.g) + (intToFloat(c1.g) - intToFloat(c0.g)) * u + 0.5);
@@ -99,7 +109,7 @@ pub def lerpColor(c0: Color, c1: Color, t: Float): Color = {
     rgba(r, g, b, a)
 }
 
-pub def isDivergingPalette(pal: PaletteKind): Bool = match pal {
+pub verified def isDivergingPalette(pal: PaletteKind): Bool = match pal {
     PalDiverging -> true,
     PalRdYlGn -> true,
     PalGradient2(_, _, _) -> true,
@@ -108,7 +118,7 @@ pub def isDivergingPalette(pal: PaletteKind): Bool = match pal {
 
 // ---- Discrete Palettes ----
 
-pub def paletteOkabeIto(idx: Int): Color = {
+pub verified def paletteOkabeIto(idx: Int): Color = {
     let k = idx % 8;
     let i = if (k < 0) k + 8 else k;
     if (i == 0) hex("#0072B2")
@@ -121,7 +131,7 @@ pub def paletteOkabeIto(idx: Int): Color = {
     else hex("#333333")
 }
 
-pub def paletteTableau10(idx: Int): Color = {
+pub verified def paletteTableau10(idx: Int): Color = {
     let k = idx % 10;
     let i = if (k < 0) k + 10 else k;
     if (i == 0) hex("#4E79A7")
@@ -136,7 +146,7 @@ pub def paletteTableau10(idx: Int): Color = {
     else hex("#BAB0AC")
 }
 
-pub def paletteSet2(idx: Int): Color = {
+pub verified def paletteSet2(idx: Int): Color = {
     let k = idx % 8;
     let i = if (k < 0) k + 8 else k;
     if (i == 0) hex("#66C2A5")
@@ -149,7 +159,7 @@ pub def paletteSet2(idx: Int): Color = {
     else hex("#B3B3B3")
 }
 
-pub def palettePaired(idx: Int): Color = {
+pub verified def palettePaired(idx: Int): Color = {
     let k = idx % 12;
     let i = if (k < 0) k + 12 else k;
     if (i == 0) hex("#A6CEE3")
@@ -168,7 +178,7 @@ pub def palettePaired(idx: Int): Color = {
 
 // ---- Continuous Palettes (t in [0, 1]) ----
 
-pub def paletteViridis(t: Float): Color = {
+pub verified def paletteViridis(t: Float): Color = {
     let u = clampAlpha(t);
     let s0 = hex("#440154");
     let s1 = hex("#414487");
@@ -184,7 +194,7 @@ pub def paletteViridis(t: Float): Color = {
     else lerpColor(s4, s5, x - 4.0)
 }
 
-pub def palettePlasma(t: Float): Color = {
+pub verified def palettePlasma(t: Float): Color = {
     let u = clampAlpha(t);
     let s0 = hex("#0D0887");
     let s1 = hex("#6A00A8");
@@ -200,7 +210,7 @@ pub def palettePlasma(t: Float): Color = {
     else lerpColor(s4, s5, x - 4.0)
 }
 
-pub def paletteInferno(t: Float): Color = {
+pub verified def paletteInferno(t: Float): Color = {
     let u = clampAlpha(t);
     let s0 = hex("#000004");
     let s1 = hex("#420A68");
@@ -216,7 +226,7 @@ pub def paletteInferno(t: Float): Color = {
     else lerpColor(s4, s5, x - 4.0)
 }
 
-pub def paletteDiverging(t: Float): Color = {
+pub verified def paletteDiverging(t: Float): Color = {
     let u = clampAlpha(t);
     let neg = hex("#2166AC");
     let mid = hex("#F7F7F7");
@@ -225,7 +235,7 @@ pub def paletteDiverging(t: Float): Color = {
     else lerpColor(mid, pos, (u - 0.5) * 2.0)
 }
 
-pub def paletteRdYlGn(t: Float): Color = {
+pub verified def paletteRdYlGn(t: Float): Color = {
     let u = clampAlpha(t);
     let neg = hex("#D73027");
     let mid = hex("#FFFFBF");
@@ -234,16 +244,17 @@ pub def paletteRdYlGn(t: Float): Color = {
     else lerpColor(mid, pos, (u - 0.5) * 2.0)
 }
 
-pub def paletteGrayscale(t: Float): Color =
-    lerpColor(hex("#111827"), hex("#E5E7EB"), clampAlpha(t))
+pub verified def paletteGrayscale(t: Float): Color
+    ensures res -> 0 <= res.r && res.r <= 255 && 0 <= res.g && res.g <= 255 && 0 <= res.b && res.b <= 255
+= lerpColor(hex("#111827"), hex("#E5E7EB"), clampAlpha(t))
 
-def lookupManual(entries: List (String, Color), key: String): Option Color = match entries {
+verified def lookupManual(entries: List (String, Color), key: String): Option Color = match entries {
     Nil -> None,
     Cons((k, c), rest) -> if (k == key) Some(c) else lookupManual(rest, key),
 }
 
 /// Resolve a discrete color by category label & index.
-pub def pickDiscreteColorNamed(pal: PaletteKind, label: String, idx: Int): Color = match pal {
+pub verified def pickDiscreteColorNamed(pal: PaletteKind, label: String, idx: Int): Color = match pal {
     PalOkabeIto -> paletteOkabeIto(idx),
     PalTableau10 -> paletteTableau10(idx),
     PalSet2 -> paletteSet2(idx),
@@ -274,11 +285,11 @@ pub def pickDiscreteColorNamed(pal: PaletteKind, label: String, idx: Int): Color
     },
 }
 
-pub def pickDiscreteColor(pal: PaletteKind, idx: Int): Color =
+pub verified def pickDiscreteColor(pal: PaletteKind, idx: Int): Color =
     pickDiscreteColorNamed(pal, "", idx)
 
 /// Resolve a continuous color for normalized `t` in `[0, 1]`.
-pub def pickContinuousColor(pal: PaletteKind, t: Float): Color = {
+pub verified def pickContinuousColor(pal: PaletteKind, t: Float): Color = {
     let u = clampAlpha(t);
     match pal {
         PalViridis -> paletteViridis(u),

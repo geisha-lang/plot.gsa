@@ -29,7 +29,7 @@ pub data PointShape {
     ShapeOpenCircle,
 }
 
-pub def pickPointShape(idx: Int): PointShape = {
+pub verified def pickPointShape(idx: Int): PointShape = {
     let k = idx % 7;
     let i = if (k < 0) k + 7 else k;
     if (i == 0) ShapeCircle
@@ -41,7 +41,7 @@ pub def pickPointShape(idx: Int): PointShape = {
     else ShapeOpenCircle
 }
 
-pub def pickLineStyle(idx: Int): LineStyle = {
+pub verified def pickLineStyle(idx: Int): LineStyle = {
     let k = idx % 4;
     let i = if (k < 0) k + 4 else k;
     if (i == 0) LineSolid
@@ -50,7 +50,9 @@ pub def pickLineStyle(idx: Int): LineStyle = {
     else LineDotDash
 }
 
-pub def lineStyleCode(ls: LineStyle): Int = match ls {
+pub verified def lineStyleCode(ls: LineStyle): Int
+    ensures res -> 0 <= res && res <= 3
+= match ls {
     LineSolid -> 0,
     LineDashed -> 1,
     LineDotted -> 2,
@@ -128,13 +130,13 @@ pub data PlotScene {
     },
 }
 
-pub def sceneNew(width: Float, height: Float): PlotScene =
+pub verified def sceneNew(width: Float, height: Float): PlotScene =
     MkScene { width: width, height: height, cmds: vecNew() }
 
-pub def scenePush(s: PlotScene, cmd: DrawCmd): Void =
+pub verified def scenePush(s: PlotScene, cmd: DrawCmd): Void =
     vecPush(s.cmds, cmd)
 
-pub def sceneRect(
+pub verified def sceneRect(
     s: PlotScene, x: Float, y: Float, w: Float, h: Float,
     rx: Float, fill: Color, stroke: Color, strokeWidth: Float
 ): Void =
@@ -143,7 +145,7 @@ pub def sceneRect(
         fill: fill, stroke: stroke, strokeWidth: strokeWidth,
     })
 
-pub def sceneCircle(
+pub verified def sceneCircle(
     s: PlotScene, cx: Float, cy: Float, r: Float,
     fill: Color, stroke: Color, strokeWidth: Float
 ): Void =
@@ -152,7 +154,7 @@ pub def sceneCircle(
         fill: fill, stroke: stroke, strokeWidth: strokeWidth,
     })
 
-pub def sceneLine(
+pub verified def sceneLine(
     s: PlotScene, x1: Float, y1: Float, x2: Float, y2: Float,
     stroke: Color, strokeWidth: Float, ls: LineStyle
 ): Void =
@@ -161,7 +163,7 @@ pub def sceneLine(
         stroke: stroke, strokeWidth: strokeWidth, lineStyle: ls,
     })
 
-pub def scenePolyline(
+pub verified def scenePolyline(
     s: PlotScene, pts: Vec Point2,
     stroke: Color, strokeWidth: Float, ls: LineStyle
 ): Void =
@@ -169,7 +171,7 @@ pub def scenePolyline(
         pts: pts, stroke: stroke, strokeWidth: strokeWidth, lineStyle: ls,
     })
 
-pub def scenePolygon(
+pub verified def scenePolygon(
     s: PlotScene, pts: Vec Point2,
     fill: Color, stroke: Color, strokeWidth: Float
 ): Void =
@@ -177,7 +179,7 @@ pub def scenePolygon(
         pts: pts, fill: fill, stroke: stroke, strokeWidth: strokeWidth,
     })
 
-pub def sceneText(
+pub verified def sceneText(
     s: PlotScene, x: Float, y: Float, text: String,
     size: Float, bold: Bool, color: Color, anchor: TextAnchor, rotateDeg: Float
 ): Void =
@@ -186,14 +188,14 @@ pub def sceneText(
         color: color, anchor: anchor, rotateDeg: rotateDeg,
     })
 
-pub def sceneClipPush(s: PlotScene, x: Float, y: Float, w: Float, h: Float): Void =
+pub verified def sceneClipPush(s: PlotScene, x: Float, y: Float, w: Float, h: Float): Void =
     scenePush(s, CmdClipPush { x: x, y: y, w: w, h: h })
 
-pub def sceneClipPop(s: PlotScene): Void =
+pub verified def sceneClipPop(s: PlotScene): Void =
     scenePush(s, CmdClipPop)
 
 /// Emit any of the 7 point shapes using backend-independent scene primitives.
-pub def sceneMarker(
+pub verified def sceneMarker(
     s: PlotScene, shape: PointShape, cx: Float, cy: Float, r: Float, col: Color
 ): Void = match shape {
     ShapeCircle -> sceneCircle(s, cx, cy, r, col, transparent(), 0.0),
@@ -233,7 +235,7 @@ pub def sceneMarker(
 }
 
 /// Emit a filled arrowhead at `(x2, y2)` pointing along `(x1, y1) -> (x2, y2)`.
-pub def sceneArrowHead(
+pub verified def sceneArrowHead(
     s: PlotScene, x1: Float, y1: Float, x2: Float, y2: Float, headLen: Float, col: Color
 ): Void = {
     let dx = x2 - x1;

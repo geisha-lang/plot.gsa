@@ -10,7 +10,8 @@ use std.map.{strMapNew, strMapGet, strMapInsert}
 use std.math.{abs, sin, cos, pi, sqrt, floor, ceil}
 use plot.table.{
     PlotTable, isFinite, isNan, nanVal,
-    colToFloats, colToStrings
+    colToFloats, colToStrings,
+    safeArrFloat, safeArrSetFloat, safeArrStr, optArrFloat, optArrStr
 }
 use plot.color.{Color, withAlpha, transparent, hex, pickDiscreteColorNamed}
 use plot.scene.{
@@ -51,39 +52,52 @@ use plot.render_scale.{
     AxisScale, ScaleCont, ScaleDisc, mapToUnit, toPixel,
     GuideBundle, ColorGuide, ColorGuideDiscrete, ColorGuideContinuous, ColorGuideNone,
     resolveAlpha, resolveColor, resolveFill, resolveSize, resolveShape, resolveLineStyle,
-    computeMinPositiveStep
+    computeMinPositiveStep, gatherFloatRows
 }
 
+verified def positiveBins(b: Int): Int
+    ensures res -> res >= 1
+= if (b < 1) 1 else b
+
 // Deterministic reproducible pseudo-random offset in [-0.5, 0.5] for PosJitter.
-def jitterHash(seed: Int): Float = {
+verified def jitterHash(seed: Int): Float = {
     let h1 = ((seed * 1103515245 + 12345) & 0x7fffffff);
     let h2 = ((h1 * 1664525 + 1013904223) & 0x7fffffff);
     intToFloat(h2 % 10001) / 10000.0 - 0.5
 }
 
 // Sort a subset of row indices ascending by numeric x (when xNum is Some).
-def sortRowsByX(rows: Vec Int, xNum: Option (MutArray Float)): Vec Int = match xNum {
+verified def sortRowsByX(rows: Vec Int, xNum: Option (MutArray Float)): Vec Int = match xNum {
     None -> rows,
     Some(xa) -> {
-        let n = vecLen(rows);
+        let n0 = vecLen(rows);
+        let n = if (n0 <= 0) 0 else n0;
         if (n <= 1) rows
         else {
             let keys = arrayNew(n, 0.0);
             let idxs = arrayNew(n, 0);
             let i = cellNew(0);
-            while (cellGet(i) < n) {
-                let r = vecGetOr(rows, cellGet(i), 0);
-                let xv = arrayGet(xa, r);
-                arraySet(keys, cellGet(i), if (isFinite(xv)) xv else 1.0e300);
-                arraySet(idxs, cellGet(i), r);
-                cellSet(i, cellGet(i) + 1)
+            while (cellGet(i) < n)
+                invariant 0 <= cellGet(i) && cellGet(i) <= n
+                decreases n - cellGet(i)
+            {
+                let k = cellGet(i);
+                let r = vecGetOr(rows, k, 0);
+                let xv = safeArrFloat(xa, r, nanVal());
+                arraySet(keys, k, if (isFinite(xv)) xv else 1.0e300);
+                arraySet(idxs, k, r);
+                cellSet(i, k + 1)
             };
             sortIndicesByKey(keys, idxs, n);
             let out = vecNew();
             let j = cellNew(0);
-            while (cellGet(j) < n) {
-                vecPush(out, arrayGet(idxs, cellGet(j)));
-                cellSet(j, cellGet(j) + 1)
+            while (cellGet(j) < n)
+                invariant 0 <= cellGet(j) && cellGet(j) <= n
+                decreases n - cellGet(j)
+            {
+                let k = cellGet(j);
+                vecPush(out, arrayGet(idxs, k));
+                cellSet(j, k + 1)
             };
             out
         }
@@ -91,7 +105,7 @@ def sortRowsByX(rows: Vec Int, xNum: Option (MutArray Float)): Vec Int = match x
 }
 
 // Partition rows into per-group Vec<Int> in O(N) using a StrMap!
-def partitionRowsByGroup(
+verified def partitionRowsByGroup(
     rows: Vec Int, gStr: Option (MutArray String)
 ): (Vec String, Vec (Vec Int)) = match gStr {
     None -> {
@@ -108,8 +122,9 @@ def partitionRowsByGroup(
         let n = vecLen(rows);
         let i = cellNew(0);
         while (cellGet(i) < n) {
-            let r = vecGetOr(rows, cellGet(i), 0);
-            let g = arrayGet(ga, r);
+            let k = cellGet(i);
+            let r = vecGetOr(rows, k, 0);
+            let g = safeArrStr(ga, r, "");
             match strMapGet(idxMap, g) {
                 Some(bi) -> {
                     let b = vecGetOr(buckets, bi, vecNew());
@@ -124,13 +139,13 @@ def partitionRowsByGroup(
                     vecPush(buckets, b)
                 },
             };
-            cellSet(i, cellGet(i) + 1)
+            cellSet(i, k + 1)
         };
         (names, buckets)
     },
 }
 
-def drawOutliersVec(
+verified def drawOutliersVec(
     scene: PlotScene, flip: Bool, px: Float, py: Float, pw: Float, ph: Float,
     ux: Float, yScale: AxisScale, outs: Vec Float, col: Color
 ): Void = {
@@ -146,7 +161,7 @@ def drawOutliersVec(
     }
 }
 
-def continuousSlotWidth(xScale: AxisScale, xNum: Option (MutArray Float), rows: Vec Int, fallbackDiv: Int): Float =
+verified def continuousSlotWidth(xScale: AxisScale, xNum: Option (MutArray Float), rows: Vec Int, fallbackDiv: Int): Float =
     match xScale {
         ScaleDisc { cats } -> {
             let nc = vecLen(cats);
@@ -169,7 +184,7 @@ def continuousSlotWidth(xScale: AxisScale, xNum: Option (MutArray Float), rows: 
 
 // ---- Render Single Cartesian Layer ----
 
-pub def renderLayer(
+pub verified def renderLayer(
     scene: PlotScene, spec: PlotSpec, layer: Layer, layerIdx: Int,
     flt: FacetFilter, xScale: AxisScale, primYScale: AxisScale, secYScaleOpt: Option AxisScale,
     guides: GuideBundle, px: Float, py: Float, pw: Float, ph: Float
@@ -222,13 +237,13 @@ pub def renderLayer(
     };
 
     let getUX = (r: Int) -> {
-        let nv = match xNum { Some(a) -> arrayGet(a, r), None -> nanVal() };
-        let sv = match xStr { Some(a) -> arrayGet(a, r), None -> "" };
+        let nv = optArrFloat(xNum, r, nanVal());
+        let sv = optArrStr(xStr, r, "");
         mapToUnit(xScale, nv, sv)
     };
     let getUY = (r: Int) -> {
-        let nv = match yNum { Some(a) -> arrayGet(a, r), None -> nanVal() };
-        let sv = match yStr { Some(a) -> arrayGet(a, r), None -> "" };
+        let nv = optArrFloat(yNum, r, nanVal());
+        let sv = optArrStr(yStr, r, "");
         mapToUnit(yScale, nv, sv)
     };
     let pal = spec.colorScale.palette;
@@ -403,8 +418,8 @@ pub def renderLayer(
                     let ti = cellNew(0);
                     while (cellGet(ti) < n) {
                         let r = vecGetOr(rows, cellGet(ti), 0);
-                        let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
-                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> 0.0 };
+                        let xk = optArrStr(xStr, r, "");
+                        let yv = optArrFloat(yNum, r, 0.0);
                         if (isFinite(yv)) {
                             let prev = match strMapGet(totalMap, xk) { Some(p) -> p, None -> 0.0 };
                             strMapInsert(totalMap, xk, prev + abs(yv))
@@ -425,8 +440,8 @@ pub def renderLayer(
                     while (cellGet(i) < m) {
                         let r = vecGetOr(gRows, cellGet(i), 0);
                         let ux = getUX(r);
-                        let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
-                        let yRaw = match yNum { Some(ya) -> arrayGet(ya, r), None -> nanVal() };
+                        let xk = optArrStr(xStr, r, "");
+                        let yRaw = optArrFloat(yNum, r, nanVal());
                         if (isFinite(ux) && isFinite(yRaw)) {
                             if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
                             let denom = if (isFill100) {
@@ -548,8 +563,8 @@ pub def renderLayer(
                         while (cellGet(i) < m) {
                             let r = vecGetOr(gRows, cellGet(i), 0);
                             let ux = getUX(r);
-                            let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
-                            let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                            let uLo = mapToUnit(yScale, safeArrFloat(loArr, r, nanVal()), "");
+                            let uHi = mapToUnit(yScale, safeArrFloat(hiArr, r, nanVal()), "");
                             if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
                                 if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
                                 vecPush(cellGet(upper), toPixel(flip, px, py, pw, ph, ux, uHi));
@@ -585,9 +600,9 @@ pub def renderLayer(
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux = getUX(r);
-                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> nanVal() };
+                        let yv = optArrFloat(yNum, r, nanVal());
                         if (isFinite(ux) && isFinite(yv)) {
-                            let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
+                            let xk = optArrStr(xStr, r, "");
                             let (y0, y1) = if (yv >= 0.0) {
                                 let p = match strMapGet(posBase, xk) { Some(v) -> v, None -> 0.0 };
                                 strMapInsert(posBase, xk, p + yv);
@@ -614,8 +629,8 @@ pub def renderLayer(
                     let ti = cellNew(0);
                     while (cellGet(ti) < n) {
                         let r = vecGetOr(rows, cellGet(ti), 0);
-                        let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
-                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> 0.0 };
+                        let xk = optArrStr(xStr, r, "");
+                        let yv = optArrFloat(yNum, r, 0.0);
                         if (isFinite(yv)) {
                             let p = match strMapGet(totals, xk) { Some(v) -> v, None -> 0.0 };
                             strMapInsert(totals, xk, p + abs(yv))
@@ -627,9 +642,9 @@ pub def renderLayer(
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux = getUX(r);
-                        let yv = match yNum { Some(ya) -> arrayGet(ya, r), None -> nanVal() };
+                        let yv = optArrFloat(yNum, r, nanVal());
                         if (isFinite(ux) && isFinite(yv)) {
-                            let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "" };
+                            let xk = optArrStr(xStr, r, "");
                             let tot = match strMapGet(totals, xk) { Some(v) -> if (v > 1.0e-12) v else 1.0, None -> 1.0 };
                             let frac = abs(yv) / tot;
                             let y0 = match strMapGet(baseMap, xk) { Some(v) -> v, None -> 0.0 };
@@ -665,8 +680,8 @@ pub def renderLayer(
                         if (isFinite(ux) && isFinite(uy)) {
                             let dIdx = if (nDodge > 1) {
                                 match grpStr {
-                                    Some(fa) -> {
-                                        let k = indexOfString(dodgeGroups, arrayGet(fa, r));
+                                    Some(_) -> {
+                                        let k = indexOfString(dodgeGroups, optArrStr(grpStr, r, ""));
                                         if (k < 0) 0 else k
                                     },
                                     None -> 0,
@@ -703,8 +718,8 @@ pub def renderLayer(
             let i = cellNew(0);
             while (cellGet(i) < n) {
                 let r = vecGetOr(rows, cellGet(i), 0);
-                let xk = match xStr { Some(xa) -> arrayGet(xa, r), None -> "__all__" };
-                let fk = match grpStr { Some(fa) -> arrayGet(fa, r), None -> "__all__" };
+                let xk = optArrStr(xStr, r, "__all__");
+                let fk = optArrStr(grpStr, r, "__all__");
                 let key = xk + "\t" + fk;
                 strMapInsert(counts, key, (match strMapGet(counts, key) { Some(v) -> v, None -> 0.0 }) + 1.0);
                 strMapInsert(xTotals, xk, (match strMapGet(xTotals, xk) { Some(v) -> v, None -> 0.0 }) + 1.0);
@@ -768,7 +783,7 @@ pub def renderLayer(
                     let gHi = cellNew(0.0);
                     let i0 = cellNew(0);
                     while (cellGet(i0) < n) {
-                        let v = arrayGet(arr, vecGetOr(rows, cellGet(i0), 0));
+                        let v = safeArrFloat(arr, vecGetOr(rows, cellGet(i0), 0), nanVal());
                         if (isFinite(v)) {
                             if (!cellGet(hasB)) { cellSet(gLo, v); cellSet(gHi, v); cellSet(hasB, true) }
                             else {
@@ -781,20 +796,14 @@ pub def renderLayer(
                     if (cellGet(hasB)) {
                         let (_, buckets) = partitionRowsByGroup(rows, gStr);
                         let ng = vecLen(buckets);
-                        let numBins = if (layer.style.bins < 1) 1 else layer.style.bins;
+                        let numBins = positiveBins(layer.style.bins);
                         let isStack = match layer.style.position { PosStack -> ng > 1, _ -> false };
                         let isDodge = match layer.style.position { PosDodge -> ng > 1, _ -> false };
                         let stackBase = arrayNew(numBins, 0.0);
                         let gi = cellNew(0);
                         while (cellGet(gi) < ng) {
                             let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
-                            let m = vecLen(gRows);
-                            let sub = arrayNew(if (m > 0) m else 1, nanVal());
-                            let k = cellNew(0);
-                            while (cellGet(k) < m) {
-                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
-                                cellSet(k, cellGet(k) + 1)
-                            };
+                            let (sub, m) = gatherFloatRows(arr, gRows);
                             let bins = computeHistogramBounds(sub, m, numBins, layer.style.histDensity, Some(cellGet(gLo)), Some(cellGet(gHi)));
                             let fr = if (m > 0) vecGetOr(gRows, 0, 0) else 0;
                             let baseAlpha = if (ng > 1 && !isStack && !isDodge) layer.style.alpha * 0.55 else layer.style.alpha * 0.85;
@@ -813,9 +822,9 @@ pub def renderLayer(
                                         let s0 = ux0Raw + intToFloat(cellGet(gi)) * bw;
                                         (s0, s0 + bw)
                                     } else (ux0Raw, ux1Raw);
-                                    let y0 = if (isStack) arrayGet(stackBase, cellGet(bi)) else 0.0;
+                                    let y0 = if (isStack) safeArrFloat(stackBase, cellGet(bi), 0.0) else 0.0;
                                     let y1 = y0 + b.count;
-                                    if (isStack) arraySet(stackBase, cellGet(bi), y1) else ();
+                                    if (isStack) safeArrSetFloat(stackBase, cellGet(bi), y1) else ();
                                     let uy0 = mapToUnit(yScale, y0, "");
                                     let uy1 = mapToUnit(yScale, y1, "");
                                     if (isFinite(ux0) && isFinite(ux1) && isFinite(uy0) && isFinite(uy1)) {
@@ -874,22 +883,27 @@ pub def renderLayer(
                             let i = cellNew(0);
                             while (cellGet(i) < n) {
                                 let r = vecGetOr(rows, cellGet(i), 0);
-                                let inCat = match xStr { Some(xa) -> arrayGet(xa, r) == cat, None -> true };
+                                let inCat = match xStr { Some(_) -> optArrStr(xStr, r, "") == cat, None -> true };
                                 let inSub = if (sameAsX || nSub <= 1) true
-                                    else match grpStr { Some(ga) -> arrayGet(ga, r) == subName, None -> true };
+                                    else match grpStr { Some(_) -> optArrStr(grpStr, r, "") == subName, None -> true };
                                 if (inCat && inSub) {
                                     if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
-                                    vecPush(vals, arrayGet(yArr, r))
+                                    vecPush(vals, safeArrFloat(yArr, r, nanVal()))
                                 } else ();
                                 cellSet(i, cellGet(i) + 1)
                             };
-                            let m = vecLen(vals);
+                            let m0 = vecLen(vals);
+                            let m = if (m0 <= 0) 0 else m0;
                             if (m > 0 && cellGet(firstRow) >= 0) {
                                 let arr = arrayNew(m, nanVal());
                                 let k = cellNew(0);
-                                while (cellGet(k) < m) {
-                                    arraySet(arr, cellGet(k), vecGetOr(vals, cellGet(k), nanVal()));
-                                    cellSet(k, cellGet(k) + 1)
+                                while (cellGet(k) < m)
+                                    invariant 0 <= cellGet(k) && cellGet(k) <= m
+                                    decreases m - cellGet(k)
+                                {
+                                    let idx = cellGet(k);
+                                    arraySet(arr, idx, vecGetOr(vals, idx, nanVal()));
+                                    cellSet(k, idx + 1)
                                 };
                                 let bs = computeBoxplot(arr, m);
                                 if (bs.valid) {
@@ -954,20 +968,25 @@ pub def renderLayer(
                         let i = cellNew(0);
                         while (cellGet(i) < n) {
                             let r = vecGetOr(rows, cellGet(i), 0);
-                            let inCat = match xStr { Some(xa) -> arrayGet(xa, r) == cat, None -> true };
+                            let inCat = match xStr { Some(_) -> optArrStr(xStr, r, "") == cat, None -> true };
                             if (inCat) {
                                 if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
-                                vecPush(vals, arrayGet(yArr, r))
+                                vecPush(vals, safeArrFloat(yArr, r, nanVal()))
                             } else ();
                             cellSet(i, cellGet(i) + 1)
                         };
-                        let m = vecLen(vals);
+                        let m0 = vecLen(vals);
+                        let m = if (m0 <= 0) 0 else m0;
                         if (m >= 2 && cellGet(firstRow) >= 0) {
                             let arr = arrayNew(m, nanVal());
                             let k = cellNew(0);
-                            while (cellGet(k) < m) {
-                                arraySet(arr, cellGet(k), vecGetOr(vals, cellGet(k), nanVal()));
-                                cellSet(k, cellGet(k) + 1)
+                            while (cellGet(k) < m)
+                                invariant 0 <= cellGet(k) && cellGet(k) <= m
+                                decreases m - cellGet(k)
+                            {
+                                let idx = cellGet(k);
+                                arraySet(arr, idx, vecGetOr(vals, idx, nanVal()));
+                                cellSet(k, idx + 1)
                             };
                             let kde = computeKdeEx(arr, m, 44, layer.style.bwAdjust, true);
                             let maxD = cellNew(0.0);
@@ -1034,14 +1053,8 @@ pub def renderLayer(
                     let gi = cellNew(0);
                     while (cellGet(gi) < ng) {
                         let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
-                        let m = vecLen(gRows);
+                        let (sub, m) = gatherFloatRows(arr, gRows);
                         if (m >= 2) {
-                            let sub = arrayNew(m, nanVal());
-                            let k = cellNew(0);
-                            while (cellGet(k) < m) {
-                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
-                                cellSet(k, cellGet(k) + 1)
-                            };
                             let kde = computeKde(sub, m, 64, layer.style.bwAdjust);
                             let linePts = vecNew();
                             let firstU = cellNew(nanVal());
@@ -1089,14 +1102,8 @@ pub def renderLayer(
                     let gi = cellNew(0);
                     while (cellGet(gi) < ng) {
                         let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
-                        let m = vecLen(gRows);
+                        let (sub, m) = gatherFloatRows(arr, gRows);
                         if (m > 0) {
-                            let sub = arrayNew(m, nanVal());
-                            let k = cellNew(0);
-                            while (cellGet(k) < m) {
-                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
-                                cellSet(k, cellGet(k) + 1)
-                            };
                             let pts = computeEcdf(sub, m);
                             let poly = vecNew();
                             let prevY = cellNew(mapToUnit(yScale, 0.0, ""));
@@ -1159,14 +1166,8 @@ pub def renderLayer(
                     let gi = cellNew(0);
                     while (cellGet(gi) < ng) {
                         let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
-                        let m = vecLen(gRows);
+                        let (sub, m) = gatherFloatRows(arr, gRows);
                         if (m >= 2) {
-                            let sub = arrayNew(m, nanVal());
-                            let k = cellNew(0);
-                            while (cellGet(k) < m) {
-                                arraySet(sub, cellGet(k), arrayGet(arr, vecGetOr(gRows, cellGet(k), 0)));
-                                cellSet(k, cellGet(k) + 1)
-                            };
                             let qqs = computeQq(sub, m);
                             let fr = vecGetOr(gRows, 0, 0);
                             let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, fr, layerIdx + cellGet(gi), pal, layer.style.alpha);
@@ -1233,10 +1234,10 @@ pub def renderLayer(
                     let i = cellNew(0);
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
-                        let ux0 = mapToUnit(xScale, arrayGet(x0a, r), "");
-                        let ux1 = mapToUnit(xScale, arrayGet(x1a, r), "");
-                        let uy0 = mapToUnit(yScale, arrayGet(y0a, r), "");
-                        let uy1 = mapToUnit(yScale, arrayGet(y1a, r), "");
+                        let ux0 = mapToUnit(xScale, safeArrFloat(x0a, r, nanVal()), "");
+                        let ux1 = mapToUnit(xScale, safeArrFloat(x1a, r, nanVal()), "");
+                        let uy0 = mapToUnit(yScale, safeArrFloat(y0a, r, nanVal()), "");
+                        let uy1 = mapToUnit(yScale, safeArrFloat(y1a, r, nanVal()), "");
                         if (isFinite(ux0) && isFinite(ux1) && isFinite(uy0) && isFinite(uy1)) {
                             let Pt(ax, ay) = toPixel(flip, px, py, pw, ph, ux0, uy1);
                             let Pt(bx, by) = toPixel(flip, px, py, pw, ph, ux1, uy0);
@@ -1260,8 +1261,8 @@ pub def renderLayer(
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux = getUX(r);
-                        let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
-                        let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                        let uLo = mapToUnit(yScale, safeArrFloat(loArr, r, nanVal()), "");
+                        let uHi = mapToUnit(yScale, safeArrFloat(hiArr, r, nanVal()), "");
                         if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
                             let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
                             let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, ux, uLo);
@@ -1288,8 +1289,8 @@ pub def renderLayer(
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux = getUX(r);
-                        let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
-                        let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                        let uLo = mapToUnit(yScale, safeArrFloat(loArr, r, nanVal()), "");
+                        let uHi = mapToUnit(yScale, safeArrFloat(hiArr, r, nanVal()), "");
                         if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
                             let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
                             let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, ux, uLo);
@@ -1311,8 +1312,8 @@ pub def renderLayer(
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux = getUX(r);
                         let uy = getUY(r);
-                        let uLo = mapToUnit(yScale, arrayGet(loArr, r), "");
-                        let uHi = mapToUnit(yScale, arrayGet(hiArr, r), "");
+                        let uLo = mapToUnit(yScale, safeArrFloat(loArr, r, nanVal()), "");
+                        let uHi = mapToUnit(yScale, safeArrFloat(hiArr, r, nanVal()), "");
                         if (isFinite(ux) && isFinite(uLo) && isFinite(uHi)) {
                             let col = resolveColor(layer.style, guides, cStr, cNum, fStr, fNum, r, layerIdx, pal, layer.style.alpha);
                             let Pt(x1, y1) = toPixel(flip, px, py, pw, ph, ux, uLo);
@@ -1339,8 +1340,8 @@ pub def renderLayer(
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux1 = getUX(r);
                         let uy1 = getUY(r);
-                        let ux2 = mapToUnit(xScale, arrayGet(xeArr, r), "");
-                        let uy2 = mapToUnit(yScale, arrayGet(yeArr, r), "");
+                        let ux2 = mapToUnit(xScale, safeArrFloat(xeArr, r, nanVal()), "");
+                        let uy2 = mapToUnit(yScale, safeArrFloat(yeArr, r, nanVal()), "");
                         if (isFinite(ux1) && isFinite(uy1) && isFinite(ux2) && isFinite(uy2)) {
                             let Pt(p1x, p1y) = toPixel(flip, px, py, pw, ph, ux1, uy1);
                             let Pt(p2x, p2y) = toPixel(flip, px, py, pw, ph, ux2, uy2);
@@ -1363,8 +1364,8 @@ pub def renderLayer(
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux1 = getUX(r);
                         let uy1 = getUY(r);
-                        let ux2 = mapToUnit(xScale, arrayGet(xeArr, r), "");
-                        let uy2 = mapToUnit(yScale, arrayGet(yeArr, r), "");
+                        let ux2 = mapToUnit(xScale, safeArrFloat(xeArr, r, nanVal()), "");
+                        let uy2 = mapToUnit(yScale, safeArrFloat(yeArr, r, nanVal()), "");
                         if (isFinite(ux1) && isFinite(uy1) && isFinite(ux2) && isFinite(uy2)) {
                             let Pt(p1x, p1y) = toPixel(flip, px, py, pw, ph, ux1, uy1);
                             let Pt(p2x, p2y) = toPixel(flip, px, py, pw, ph, ux2, uy2);
@@ -1430,7 +1431,7 @@ pub def renderLayer(
                             let Pt(tx, ty) = toPixel(flip, px, py, pw, ph, ux, uy);
                             let col = match layer.style.color { Some(c) -> withAlpha(c, layer.style.alpha), None -> spec.theme.axisTitle };
                             let fsz = if (layer.style.size > 6.0) layer.style.size else 10.5;
-                            sceneText(scene, tx + layer.style.nudgeX, ty - layer.style.nudgeY, arrayGet(la, r), fsz, false, col, AnchorMiddle, 0.0)
+                            sceneText(scene, tx + layer.style.nudgeX, ty - layer.style.nudgeY, safeArrStr(la, r, ""), fsz, false, col, AnchorMiddle, 0.0)
                         } else ();
                         cellSet(i, cellGet(i) + 1)
                     }
@@ -1451,7 +1452,7 @@ pub def renderLayer(
                             let Pt(tx0, ty0) = toPixel(flip, px, py, pw, ph, ux, uy);
                             let tx = tx0 + layer.style.nudgeX;
                             let ty = ty0 - layer.style.nudgeY;
-                            let txt = arrayGet(la, r);
+                            let txt = safeArrStr(la, r, "");
                             let fsz = if (layer.style.size > 6.0) layer.style.size else 10.0;
                             let tw = estimateTextWidth(txt, fsz, false) + 10.0;
                             let th = fsz + 6.0;
@@ -1474,16 +1475,21 @@ pub def renderLayer(
                     let gi = cellNew(0);
                     while (cellGet(gi) < ng) {
                         let gRows = vecGetOr(buckets, cellGet(gi), vecNew());
-                        let m = vecLen(gRows);
+                        let m0 = vecLen(gRows);
+                        let m = if (m0 <= 0) 0 else m0;
                         if (m >= 2) {
                             let ax = arrayNew(m, nanVal());
                             let ay = arrayNew(m, nanVal());
                             let k = cellNew(0);
-                            while (cellGet(k) < m) {
-                                let r = vecGetOr(gRows, cellGet(k), 0);
-                                arraySet(ax, cellGet(k), arrayGet(xa, r));
-                                arraySet(ay, cellGet(k), arrayGet(ya, r));
-                                cellSet(k, cellGet(k) + 1)
+                            while (cellGet(k) < m)
+                                invariant 0 <= cellGet(k) && cellGet(k) <= m
+                                decreases m - cellGet(k)
+                            {
+                                let idx = cellGet(k);
+                                let r = vecGetOr(gRows, idx, 0);
+                                arraySet(ax, idx, safeArrFloat(xa, r, nanVal()));
+                                arraySet(ay, idx, safeArrFloat(ya, r, nanVal()));
+                                cellSet(k, idx + 1)
                             };
                             let curve = match layer.style.smoothMethod {
                                 SmoothOls -> computeOlsCurve(ax, ay, m, 36),
@@ -1552,10 +1558,10 @@ pub def renderLayer(
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux = getUX(r);
-                        let ov = arrayGet(oa, r);
-                        let hv = arrayGet(ha, r);
-                        let lv = arrayGet(la, r);
-                        let cv = arrayGet(ca, r);
+                        let ov = safeArrFloat(oa, r, nanVal());
+                        let hv = safeArrFloat(ha, r, nanVal());
+                        let lv = safeArrFloat(la, r, nanVal());
+                        let cv = safeArrFloat(ca, r, nanVal());
                         if (isFinite(ux) && isFinite(ov) && isFinite(hv) && isFinite(lv) && isFinite(cv)) {
                             let col = withAlpha(if (cv >= ov) upC else dnC, layer.style.alpha);
                             let uO = mapToUnit(yScale, ov, "");
@@ -1594,10 +1600,10 @@ pub def renderLayer(
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
                         let ux = getUX(r);
-                        let ov = arrayGet(oa, r);
-                        let hv = arrayGet(ha, r);
-                        let lv = arrayGet(la, r);
-                        let cv = arrayGet(ca, r);
+                        let ov = safeArrFloat(oa, r, nanVal());
+                        let hv = safeArrFloat(ha, r, nanVal());
+                        let lv = safeArrFloat(la, r, nanVal());
+                        let cv = safeArrFloat(ca, r, nanVal());
                         if (isFinite(ux) && isFinite(ov) && isFinite(hv) && isFinite(lv) && isFinite(cv)) {
                             let col = withAlpha(if (cv >= ov) upC else dnC, layer.style.alpha);
                             let uO = mapToUnit(yScale, ov, "");
@@ -1664,7 +1670,7 @@ pub def renderLayer(
     }
 }
 
-pub def renderLayersRec(
+pub verified def renderLayersRec(
     scene: PlotScene, spec: PlotSpec, layers: List Layer, idx: Int,
     flt: FacetFilter, xScale: AxisScale, yScale: AxisScale, secYScaleOpt: Option AxisScale,
     guides: GuideBundle, px: Float, py: Float, pw: Float, ph: Float
@@ -1678,7 +1684,7 @@ pub def renderLayersRec(
 
 // ---- Polar Coordinate Rendering (Pie, Donut, Rose / Polar Bar, Radar) ----
 
-def buildArcSector(
+verified def buildArcSector(
     cx: Float, cy: Float, rInner: Float, rOuter: Float,
     a0: Float, a1: Float, steps: Int
 ): Vec Point2 = {
@@ -1703,7 +1709,7 @@ def buildArcSector(
     pts
 }
 
-pub def renderPolarPanel(
+pub verified def renderPolarPanel(
     scene: PlotScene, spec: PlotSpec, flt: FacetFilter, guides: GuideBundle,
     thetaY: Bool, innerRatio: Float, startDeg: Float,
     px: Float, py: Float, pw: Float, ph: Float
@@ -1730,7 +1736,7 @@ pub def renderPolarPanel(
             Some(ya) -> {
                 let i = cellNew(0);
                 while (cellGet(i) < n) {
-                    let v = arrayGet(ya, vecGetOr(rows, cellGet(i), 0));
+                    let v = safeArrFloat(ya, vecGetOr(rows, cellGet(i), 0), nanVal());
                     if (isFinite(v) && v > 0.0) cellSet(total, cellGet(total) + v) else ();
                     cellSet(i, cellGet(i) + 1)
                 }
@@ -1742,7 +1748,7 @@ pub def renderPolarPanel(
             let i = cellNew(0);
             while (cellGet(i) < n) {
                 let r = vecGetOr(rows, cellGet(i), 0);
-                let v = match yArrOpt { Some(ya) -> arrayGet(ya, r), None -> 1.0 };
+                let v = optArrFloat(yArrOpt, r, 1.0);
                 if (isFinite(v) && v > 0.0) {
                     let sweep = (v / cellGet(total)) * 2.0 * pi();
                     let a0 = cellGet(curAng);
@@ -1760,7 +1766,7 @@ pub def renderPolarPanel(
                             let midA = (a0 + a1) * 0.5;
                             let rLbl = (rIn + rMax) * 0.55;
                             sceneText(scene, cx + rLbl * cos(midA), cy + rLbl * sin(midA),
-                                arrayGet(la, r), 10.5, true, spec.theme.bg, AnchorMiddle, 0.0)
+                                safeArrStr(la, r, ""), 10.5, true, spec.theme.bg, AnchorMiddle, 0.0)
                         },
                         None -> (),
                     }
@@ -1787,7 +1793,7 @@ pub def renderPolarPanel(
             Some(ya) -> {
                 let i = cellNew(0);
                 while (cellGet(i) < n) {
-                    let v = arrayGet(ya, vecGetOr(rows, cellGet(i), 0));
+                    let v = safeArrFloat(ya, vecGetOr(rows, cellGet(i), 0), nanVal());
                     if (isFinite(v) && v > cellGet(maxY)) cellSet(maxY, v) else ();
                     cellSet(i, cellGet(i) + 1)
                 }
@@ -1799,7 +1805,7 @@ pub def renderPolarPanel(
             let i = cellNew(0);
             while (cellGet(i) < n) {
                 let r = vecGetOr(rows, cellGet(i), 0);
-                let v = match yArrOpt { Some(ya) -> arrayGet(ya, r), None -> 1.0 };
+                let v = optArrFloat(yArrOpt, r, 1.0);
                 let a0 = startRad + intToFloat(cellGet(i)) * slice;
                 let a1 = a0 + slice * 0.92;
                 let midA = (a0 + a1) * 0.5;
@@ -1817,7 +1823,7 @@ pub def renderPolarPanel(
                     Some(xa) -> {
                         let lx = cx + (rMax + 14.0) * cos(midA);
                         let ly = cy + (rMax + 14.0) * sin(midA);
-                        sceneText(scene, lx, ly, arrayGet(xa, r), spec.theme.axisTextSize, false, spec.theme.axisText, AnchorMiddle, 0.0)
+                        sceneText(scene, lx, ly, safeArrStr(xa, r, ""), spec.theme.axisTextSize, false, spec.theme.axisText, AnchorMiddle, 0.0)
                     },
                     None -> (),
                 };

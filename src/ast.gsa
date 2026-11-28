@@ -60,7 +60,7 @@ pub data Aes {
     },
 }
 
-pub def emptyAes(): Aes = MkAes {
+pub verified def emptyAes(): Aes = MkAes {
     x: None, y: None, ymin: None, ymax: None,
     xmin: None, xmax: None, xend: None, yend: None,
     openCol: None, highCol: None, lowCol: None, closeCol: None,
@@ -68,7 +68,7 @@ pub def emptyAes(): Aes = MkAes {
     linetype: None, alphaCol: None, group: None, label: None,
 }
 
-def applyAesAttr(a: Aes, attr: AesAttr): Aes = match attr {
+verified def applyAesAttr(a: Aes, attr: AesAttr): Aes = match attr {
     AesX(c) -> MkAes { x: Some(c), y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
     AesY(c) -> MkAes { x: a.x, y: Some(c), ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
     AesYMin(c) -> MkAes { x: a.x, y: a.y, ymin: Some(c), ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: a.label },
@@ -91,19 +91,19 @@ def applyAesAttr(a: Aes, attr: AesAttr): Aes = match attr {
     AesLabel(c) -> MkAes { x: a.x, y: a.y, ymin: a.ymin, ymax: a.ymax, xmin: a.xmin, xmax: a.xmax, xend: a.xend, yend: a.yend, openCol: a.openCol, highCol: a.highCol, lowCol: a.lowCol, closeCol: a.closeCol, color: a.color, fill: a.fill, size: a.size, shape: a.shape, linetype: a.linetype, alphaCol: a.alphaCol, group: a.group, label: Some(c) },
 }
 
-def applyAesAttrs(a: Aes, attrs: List AesAttr): Aes = match attrs {
+verified def applyAesAttrs(a: Aes, attrs: List AesAttr): Aes = match attrs {
     Nil -> a,
     Cons(h, t) -> applyAesAttrs(applyAesAttr(a, h), t),
 }
 
-pub def buildAes(attrs: List AesAttr): Aes = applyAesAttrs(emptyAes(), attrs)
+pub verified def buildAes(attrs: List AesAttr): Aes = applyAesAttrs(emptyAes(), attrs)
 
-def orOpt(a: Option String, b: Option String): Option String = match a {
+verified def orOpt(a: Option String, b: Option String): Option String = match a {
     Some(_) -> a,
     None -> b,
 }
 
-pub def mergeAes(overrideAes: Aes, baseAes: Aes): Aes = MkAes {
+pub verified def mergeAes(overrideAes: Aes, baseAes: Aes): Aes = MkAes {
     x: orOpt(overrideAes.x, baseAes.x),
     y: orOpt(overrideAes.y, baseAes.y),
     ymin: orOpt(overrideAes.ymin, baseAes.ymin),
@@ -198,7 +198,7 @@ pub data LayerStyle {
     },
 }
 
-pub def defaultLayerStyle(): LayerStyle = MkLayerStyle {
+pub verified def defaultLayerStyle(): LayerStyle = MkLayerStyle {
     color: None,
     fill: None,
     alpha: 0.9,
@@ -223,7 +223,7 @@ pub def defaultLayerStyle(): LayerStyle = MkLayerStyle {
     frame: None,
 }
 
-def applyGeomOpt(s: LayerStyle, opt: GeomOpt): LayerStyle = match opt {
+verified def applyGeomOpt(s: LayerStyle, opt: GeomOpt): LayerStyle = match opt {
     OptColor(c) -> MkLayerStyle { color: Some(c), fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
     OptFill(c) -> MkLayerStyle { color: s.color, fill: Some(c), alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
     OptAlpha(a) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: a, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: s.frame },
@@ -246,15 +246,15 @@ def applyGeomOpt(s: LayerStyle, opt: GeomOpt): LayerStyle = match opt {
     OptData(tbl) -> MkLayerStyle { color: s.color, fill: s.fill, alpha: s.alpha, size: s.size, lineWidth: s.lineWidth, lineStyle: s.lineStyle, shape: s.shape, bins: s.bins, histDensity: s.histDensity, barWidth: s.barWidth, position: s.position, smoothMethod: s.smoothMethod, se: s.se, bwAdjust: s.bwAdjust, nudgeX: s.nudgeX, nudgeY: s.nudgeY, arrowHead: s.arrowHead, upColor: s.upColor, downColor: s.downColor, useSecY: s.useSecY, aes: s.aes, frame: Some(tbl) },
 }
 
-def applyGeomOpts(s: LayerStyle, opts: List GeomOpt): LayerStyle = match opts {
+verified def applyGeomOpts(s: LayerStyle, opts: List GeomOpt): LayerStyle = match opts {
     Nil -> s,
     Cons(h, t) -> applyGeomOpts(applyGeomOpt(s, h), t),
 }
 
-pub def buildLayerStyle(opts: List GeomOpt): LayerStyle =
+pub verified def buildLayerStyle(opts: List GeomOpt): LayerStyle =
     applyGeomOpts(defaultLayerStyle(), opts)
 
-pub def buildLayerStyleWithDefaultPos(pos: PositionKind, opts: List GeomOpt): LayerStyle =
+pub verified def buildLayerStyleWithDefaultPos(pos: PositionKind, opts: List GeomOpt): LayerStyle =
     applyGeomOpts(applyGeomOpt(defaultLayerStyle(), OptPosition(pos)), opts)
 
 pub data GeomKind {
@@ -309,11 +309,11 @@ pub data ColorScaleSpec {
     },
 }
 
-pub def defaultColorScale(): ColorScaleSpec = MkColorScale {
+pub verified def defaultColorScale(): ColorScaleSpec = MkColorScale {
     palette: PalOkabeIto, limits: None, midpoint: None, title: None,
 }
 
-pub def defaultFillScale(): ColorScaleSpec = MkColorScale {
+pub verified def defaultFillScale(): ColorScaleSpec = MkColorScale {
     palette: PalOkabeIto, limits: None, midpoint: None, title: None,
 }
 
@@ -347,7 +347,7 @@ pub data CoordSpec {
     },
 }
 
-pub def defaultCoord(): CoordSpec = CoordCartesian {
+pub verified def defaultCoord(): CoordSpec = CoordCartesian {
     flip: false, xLim: None, yLim: None, fixedRatio: None,
 }
 
@@ -390,12 +390,12 @@ pub data Labels {
     },
 }
 
-pub def emptyLabels(): Labels = MkLabels {
+pub verified def emptyLabels(): Labels = MkLabels {
     title: None, subtitle: None, caption: None,
     xLabel: LblAuto, yLabel: LblAuto, legendTitle: None,
 }
 
-def mergeLabelVal(newVal: LabelVal, oldVal: LabelVal): LabelVal = match newVal {
+verified def mergeLabelVal(newVal: LabelVal, oldVal: LabelVal): LabelVal = match newVal {
     LblAuto -> oldVal,
     _ -> newVal,
 }
@@ -480,7 +480,7 @@ pub data Plot {
     },
 }
 
-pub def makePlotSpec(tbl: PlotTable, a: Aes): PlotSpec = MkPlotSpec {
+pub verified def makePlotSpec(tbl: PlotTable, a: Aes): PlotSpec = MkPlotSpec {
     frame: tbl,
     aes: a,
     layers: Nil,
@@ -505,19 +505,19 @@ pub def makePlotSpec(tbl: PlotTable, a: Aes): PlotSpec = MkPlotSpec {
     showLegend: true,
 }
 
-def applyCoordFlip(c: CoordSpec): CoordSpec = match c {
+verified def applyCoordFlip(c: CoordSpec): CoordSpec = match c {
     CoordCartesian { flip: _, xLim, yLim, fixedRatio } ->
         CoordCartesian { flip: true, xLim: xLim, yLim: yLim, fixedRatio: fixedRatio },
     other -> other,
 }
 
-def applyCoordFixed(c: CoordSpec, ratio: Float): CoordSpec = match c {
+verified def applyCoordFixed(c: CoordSpec, ratio: Float): CoordSpec = match c {
     CoordCartesian { flip, xLim, yLim, fixedRatio: _ } ->
         CoordCartesian { flip: flip, xLim: xLim, yLim: yLim, fixedRatio: Some(ratio) },
     other -> other,
 }
 
-def applyCoordCart(c: CoordSpec, xl: Option (Float, Float), yl: Option (Float, Float)): CoordSpec = match c {
+verified def applyCoordCart(c: CoordSpec, xl: Option (Float, Float), yl: Option (Float, Float)): CoordSpec = match c {
     CoordCartesian { flip, xLim, yLim, fixedRatio } -> CoordCartesian {
         flip: flip,
         xLim: match xl { Some(_) -> xl, None -> xLim },
@@ -527,7 +527,7 @@ def applyCoordCart(c: CoordSpec, xl: Option (Float, Float), yl: Option (Float, F
     _ -> CoordCartesian { flip: false, xLim: xl, yLim: yl, fixedRatio: None },
 }
 
-def applyPartToSpec(s: PlotSpec, part: PlotPart): PlotSpec = match part {
+verified def applyPartToSpec(s: PlotSpec, part: PlotPart): PlotSpec = match part {
     PartAes(a) -> MkPlotSpec {
         frame: s.frame, aes: mergeAes(a, s.aes), layers: s.layers,
         xTrans: s.xTrans, yTrans: s.yTrans, xFormat: s.xFormat, yFormat: s.yFormat,
@@ -758,12 +758,12 @@ def applyPartToSpec(s: PlotSpec, part: PlotPart): PlotSpec = match part {
     PartCollectGuides(_) -> s,
 }
 
-def applyPartList(plots: List Plot, part: PlotPart): List Plot = match plots {
+verified def applyPartList(plots: List Plot, part: PlotPart): List Plot = match plots {
     Nil -> Nil,
     Cons(p, rest) -> Cons(addPlotPart(p, part), applyPartList(rest, part)),
 }
 
-pub def addPlotPart(p: Plot, part: PlotPart): Plot = match part {
+pub verified def addPlotPart(p: Plot, part: PlotPart): Plot = match part {
     PartPatchAnnotation(t, st, cap) -> match p {
         SinglePlot(spec) -> SinglePlot(applyPartToSpec(spec, part)),
         HStack { plots, weights, collectGuides, title, subtitle, caption } -> HStack {
@@ -799,7 +799,7 @@ pub def addPlotPart(p: Plot, part: PlotPart): Plot = match part {
     },
 }
 
-pub def applyPlotParts(p: Plot, parts: List PlotPart): Plot = match parts {
+pub verified def applyPlotParts(p: Plot, parts: List PlotPart): Plot = match parts {
     Nil -> p,
     Cons(h, t) -> applyPlotParts(addPlotPart(p, h), t),
 }

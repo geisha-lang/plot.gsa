@@ -60,7 +60,9 @@ def feedPathVec(ctx: Int64, pts: Vec Point2): Void = {
     }
 }
 
-def anchorCode(a: TextAnchor): Int = match a {
+verified def anchorCode(a: TextAnchor): Int
+    ensures res -> 0 <= res && res <= 2
+= match a {
     AnchorStart -> 0,
     AnchorMiddle -> 1,
     AnchorEnd -> 2,
