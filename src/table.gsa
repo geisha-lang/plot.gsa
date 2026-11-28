@@ -99,55 +99,83 @@ pub verified def colStr(name: String, arr: MutArray String): PlotCol = ColStr(na
 pub verified def colBool(name: String, arr: MutArray Bool): PlotCol = ColBool(name, arr)
 pub verified def colTime(name: String, arr: MutArray Float): PlotCol = ColTime(name, arr)
 
-verified def fillFloatList(arr: MutArray Float, xs: List Float, idx: Int): Void
-    requires 0 <= idx
-= match xs {
-    Nil -> (),
-    Cons(h, t) ->
-        if (idx < arrayLen(arr)) {
-            arraySet(arr, idx, h);
-            fillFloatList(arr, t, idx + 1)
-        } else (),
+verified def fillFloatList(arr: MutArray Float, xs: List Float): Void = {
+    let n = arrayLen(arr);
+    let i = cellNew(0);
+    let cur = cellNew(xs);
+    let done = cellNew(false);
+    while (cellGet(i) < n && !cellGet(done)) {
+        let k = cellGet(i);
+        match cellGet(cur) {
+            Nil -> cellSet(done, true),
+            Cons(h, t) -> {
+                if (k >= 0 && k < n) arraySet(arr, k, h) else ();
+                cellSet(cur, t);
+                cellSet(i, k + 1)
+            },
+        }
+    }
 }
 
 pub verified def floatArrayFromList(xs: List Float): MutArray Float = {
     let n = listLen(xs);
     let arr = arrayNew(n, 0.0);
-    fillFloatList(arr, xs, 0);
+    fillFloatList(arr, xs);
     arr
 }
 
-verified def fillIntList(arr: MutArray Int64, xs: List Int, idx: Int): Void
-    requires 0 <= idx
-= match xs {
-    Nil -> (),
-    Cons(h, t) ->
-        if (idx < arrayLen(arr)) {
-            arraySet(arr, idx, intToI64(h));
-            fillIntList(arr, t, idx + 1)
-        } else (),
+verified def fillIntList(arr: MutArray Int64, xs: List Int): Void = {
+    let n = arrayLen(arr);
+    let i = cellNew(0);
+    let cur = cellNew(xs);
+    let done = cellNew(false);
+    while (cellGet(i) < n && !cellGet(done)) {
+        let k = cellGet(i);
+        match cellGet(cur) {
+            Nil -> cellSet(done, true),
+            Cons(h, t) -> {
+                if (k >= 0 && k < n) arraySet(arr, k, intToI64(h)) else ();
+                cellSet(cur, t);
+                cellSet(i, k + 1)
+            },
+        }
+    }
 }
 
-verified def fillStrList(arr: MutArray String, xs: List String, idx: Int): Void
-    requires 0 <= idx
-= match xs {
-    Nil -> (),
-    Cons(h, t) ->
-        if (idx < arrayLen(arr)) {
-            arraySet(arr, idx, h);
-            fillStrList(arr, t, idx + 1)
-        } else (),
+verified def fillStrList(arr: MutArray String, xs: List String): Void = {
+    let n = arrayLen(arr);
+    let i = cellNew(0);
+    let cur = cellNew(xs);
+    let done = cellNew(false);
+    while (cellGet(i) < n && !cellGet(done)) {
+        let k = cellGet(i);
+        match cellGet(cur) {
+            Nil -> cellSet(done, true),
+            Cons(h, t) -> {
+                if (k >= 0 && k < n) arraySet(arr, k, h) else ();
+                cellSet(cur, t);
+                cellSet(i, k + 1)
+            },
+        }
+    }
 }
 
-verified def fillBoolList(arr: MutArray Bool, xs: List Bool, idx: Int): Void
-    requires 0 <= idx
-= match xs {
-    Nil -> (),
-    Cons(h, t) ->
-        if (idx < arrayLen(arr)) {
-            arraySet(arr, idx, h);
-            fillBoolList(arr, t, idx + 1)
-        } else (),
+verified def fillBoolList(arr: MutArray Bool, xs: List Bool): Void = {
+    let n = arrayLen(arr);
+    let i = cellNew(0);
+    let cur = cellNew(xs);
+    let done = cellNew(false);
+    while (cellGet(i) < n && !cellGet(done)) {
+        let k = cellGet(i);
+        match cellGet(cur) {
+            Nil -> cellSet(done, true),
+            Cons(h, t) -> {
+                if (k >= 0 && k < n) arraySet(arr, k, h) else ();
+                cellSet(cur, t);
+                cellSet(i, k + 1)
+            },
+        }
+    }
 }
 
 pub verified def colFloatList(name: String, xs: List Float): PlotCol =
@@ -156,21 +184,21 @@ pub verified def colFloatList(name: String, xs: List Float): PlotCol =
 pub verified def colIntList(name: String, xs: List Int): PlotCol = {
     let n = listLen(xs);
     let arr = arrayNew(n, intToI64(0));
-    fillIntList(arr, xs, 0);
+    fillIntList(arr, xs);
     ColInt(name, arr)
 }
 
 pub verified def colStrList(name: String, xs: List String): PlotCol = {
     let n = listLen(xs);
     let arr = arrayNew(n, "");
-    fillStrList(arr, xs, 0);
+    fillStrList(arr, xs);
     ColStr(name, arr)
 }
 
 pub verified def colBoolList(name: String, xs: List Bool): PlotCol = {
     let n = listLen(xs);
     let arr = arrayNew(n, false);
-    fillBoolList(arr, xs, 0);
+    fillBoolList(arr, xs);
     ColBool(name, arr)
 }
 
@@ -476,23 +504,34 @@ pub instance PlotSource (MutArray Float, MutArray Float) {
     }
 }
 
-verified def splitFloatPairs(ps: List (Float, Float), xs: MutArray Float, ys: MutArray Float, idx: Int): Void
-    requires 0 <= idx
-= match ps {
-    Nil -> (),
-    Cons((x, y), rest) ->
-        if (idx < arrayLen(xs) && idx < arrayLen(ys)) {
-            arraySet(xs, idx, x);
-            arraySet(ys, idx, y);
-            splitFloatPairs(rest, xs, ys, idx + 1)
-        } else (),
+verified def splitFloatPairs(ps: List (Float, Float), xs: MutArray Float, ys: MutArray Float): Void = {
+    let nx = arrayLen(xs);
+    let ny = arrayLen(ys);
+    let n = if (nx < ny) nx else ny;
+    let i = cellNew(0);
+    let cur = cellNew(ps);
+    let done = cellNew(false);
+    while (cellGet(i) < n && !cellGet(done)) {
+        let k = cellGet(i);
+        match cellGet(cur) {
+            Nil -> cellSet(done, true),
+            Cons((x, y), rest) -> {
+                if (k >= 0 && k < nx && k < ny) {
+                    arraySet(xs, k, x);
+                    arraySet(ys, k, y)
+                } else ();
+                cellSet(cur, rest);
+                cellSet(i, k + 1)
+            },
+        }
+    }
 }
 
 pub verified def floatPairsTable(ps: List (Float, Float)): PlotTable = {
     let n = listLen(ps);
     let xs = arrayNew(n, 0.0);
     let ys = arrayNew(n, 0.0);
-    splitFloatPairs(ps, xs, ys, 0);
+    splitFloatPairs(ps, xs, ys);
     xyArrays(xs, ys)
 }
 
@@ -500,23 +539,34 @@ pub instance PlotSource (List (Float, Float)) {
     def toPlotTable(ps) = floatPairsTable(ps)
 }
 
-verified def splitStrFloatPairs(ps: List (String, Float), xs: MutArray String, ys: MutArray Float, idx: Int): Void
-    requires 0 <= idx
-= match ps {
-    Nil -> (),
-    Cons((x, y), rest) ->
-        if (idx < arrayLen(xs) && idx < arrayLen(ys)) {
-            arraySet(xs, idx, x);
-            arraySet(ys, idx, y);
-            splitStrFloatPairs(rest, xs, ys, idx + 1)
-        } else (),
+verified def splitStrFloatPairs(ps: List (String, Float), xs: MutArray String, ys: MutArray Float): Void = {
+    let nx = arrayLen(xs);
+    let ny = arrayLen(ys);
+    let n = if (nx < ny) nx else ny;
+    let i = cellNew(0);
+    let cur = cellNew(ps);
+    let done = cellNew(false);
+    while (cellGet(i) < n && !cellGet(done)) {
+        let k = cellGet(i);
+        match cellGet(cur) {
+            Nil -> cellSet(done, true),
+            Cons((x, y), rest) -> {
+                if (k >= 0 && k < nx && k < ny) {
+                    arraySet(xs, k, x);
+                    arraySet(ys, k, y)
+                } else ();
+                cellSet(cur, rest);
+                cellSet(i, k + 1)
+            },
+        }
+    }
 }
 
 pub verified def strFloatPairsTable(ps: List (String, Float)): PlotTable = {
     let n = listLen(ps);
     let xs = arrayNew(n, "");
     let ys = arrayNew(n, 0.0);
-    splitStrFloatPairs(ps, xs, ys, 0);
+    splitStrFloatPairs(ps, xs, ys);
     tableFromCols([ColStr("x", xs), ColFloat("y", ys)])
 }
 

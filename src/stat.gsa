@@ -183,15 +183,17 @@ pub verified def collectSortedFinite(vals: MutArray Float, n: Int): (MutArray Fl
 
 /// Linear-interpolated quantile on an already-sorted finite array `sorted[0..m]`.
 pub verified def sortedQuantile(sorted: MutArray Float, m: Int, q: Float): Float = {
-    let lim = clampBound(m, arrayLen(sorted));
-    if (lim <= 0) nanVal()
-    else if (lim == 1) arrayGet(sorted, 0)
+    let len = arrayLen(sorted);
+    if (m <= 0 || len <= 0) nanVal()
+    else if (m == 1) arrayGet(sorted, 0)
     else {
         let qc = if (q < 0.0) 0.0 else if (q > 1.0) 1.0 else q;
-        let pos = qc * intToFloat(lim - 1);
-        let lo = clampRange(floatToInt(floor(pos)), 0, lim - 1);
-        let hi = if (lo + 1 < lim) lo + 1 else lim - 1;
-        let frac = pos - intToFloat(lo);
+        let pos = qc * intToFloat(m - 1);
+        let loRaw = floatToInt(floor(pos));
+        let lo = clampRange(loRaw, 0, len - 1);
+        let hiRaw = if (loRaw + 1 < m) loRaw + 1 else m - 1;
+        let hi = clampRange(hiRaw, 0, len - 1);
+        let frac = pos - intToFloat(loRaw);
         arrayGet(sorted, lo) * (1.0 - frac) + arrayGet(sorted, hi) * frac
     }
 }

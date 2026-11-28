@@ -25,7 +25,7 @@ use plot.scale.{
     fmtTick, formatTickValue, estimateTextWidth
 }
 use plot.stat.{
-    sortFloats, computeHistogramBounds, computeBoxplot,
+    sortFloats, sortedQuantile, computeHistogramBounds, computeBoxplot,
     computeOls, computeOlsCurve, computeLoessCurve, computeRollingCurve,
     computeKde, computeEcdf, normInvCdf, computeQq,
     MkHistBin, MkDensityPt, MkSmoothPt, MkEcdfPt
@@ -286,6 +286,13 @@ def runUnitTests(): Result Void String = {
     assertTrue("all-NaN rolling empty", vecLen(computeRollingCurve(nanArr, nanArr, 4, 0)) == 0)?;
     let tsConst = niceTicks(5.0, 5.0, 0);
     assertTrue("niceTicks degenerate", tsConst.step > 0.0 && tsConst.lo < tsConst.hi)?;
+    let tsTiny = niceTicks(0.0, 5.0e-324, 6);
+    assertTrue("niceTicks subnormal step == 1.0", abs(tsTiny.step - 1.0) < 1.0e-12)?;
+    let qArr = arrayNew(2, 0.0);
+    arraySet(qArr, 0, 0.0);
+    arraySet(qArr, 1, 8.0);
+    assertTrue("sortedQuantile m=3 len=2 q=0.25 == 4.0", abs(sortedQuantile(qArr, 3, 0.25) - 4.0) < 1.0e-9)?;
+    assertTrue("sortedQuantile empty safe", isNan(sortedQuantile(arrayNew(0, 0.0), 3, 0.5)))?;
     assertTrue("utf8 multibyte width", estimateTextWidth("A😀中", 12.0, true) > 0.0)?;
 
     // 6g. Large dataset stress test (5,000 points, iterative Vec polyline, no stack overflow)

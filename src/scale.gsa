@@ -220,8 +220,7 @@ verified def niceNum(range: Float, round: Bool): Float = {
         else if (f <= 5.0) 5.0
         else 10.0
     };
-    let r = nf * pow(10.0, exp);
-    if (r > 0.0) r else 1.0
+    nf * pow(10.0, exp)
 }
 
 pub data TickSpec {
@@ -449,6 +448,9 @@ pub verified def distinctStrings(arr: MutArray String, n: Int): Vec String = {
     out
 }
 
+/// Collect distinct string values from `arr` at indices in `rows`.
+/// Out-of-bounds or negative row indices (`r < 0` or `r >= arrayLen(arr)`) are safely skipped
+/// as a `verified def` memory-safety guard instead of trapping out of bounds.
 pub verified def distinctStringsIndexed(arr: MutArray String, rows: Vec Int): Vec String = {
     let len = arrayLen(arr);
     let seen = strMapNew();
