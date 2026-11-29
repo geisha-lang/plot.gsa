@@ -26,14 +26,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Clang & Wasm32 toolchain (Linux)
+      - name: Install Clang, Wasm32 & Z3 toolchain (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/azure*.list
           sudo apt-get update
-          sudo apt-get install -y clang lld xz-utils curl ca-certificates
+          sudo apt-get install -y clang lld xz-utils curl ca-certificates z3
 
-      - name: Install LLVM/Wasm32 toolchain (macOS)
+      - name: Install LLVM, Wasm32 & Z3 toolchain (macOS)
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -42,6 +42,7 @@ jobs:
           brew list llvm >/dev/null 2>&1 || brew install llvm
           brew list lld >/dev/null 2>&1 || brew install lld
           command -v xz >/dev/null 2>&1 || brew install xz
+          command -v z3 >/dev/null 2>&1 || brew install z3
 
       - name: Resolve Geisha compiler commit
         id: geisha-rev
@@ -63,7 +64,9 @@ jobs:
             export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
           fi
           SRC="$(mktemp -d)"
-          git clone --depth 1 https://github.com/geisha-lang/geisha.gsa.git "$SRC"
+          git init "$SRC"
+          git -C "$SRC" fetch --depth 1 https://github.com/geisha-lang/geisha.gsa.git "${{ steps.geisha-rev.outputs.sha }}"
+          git -C "$SRC" checkout --detach FETCH_HEAD
           make -C "$SRC" runtime wasm-runtime stage1 stage2
           mkdir -p "$HOME/.geisha/bin" "$HOME/.geisha/lib"
           cp "$SRC/build/geisha2" "$HOME/.geisha/bin/geisha"
@@ -88,10 +91,13 @@ jobs:
           clang -std=c99 -O2 -Wall -Wextra -Werror -c native/plot_png_software.c -o /tmp/plot_png_sw.o
           rm -f /tmp/plot_png_sw.o
           geisha check
+          geisha verify
+          geisha verify --pkg plot=src --src-root src tests/spec.gsa
           for mod in table color scene scale stat theme ast render_scale render_geom render svg png plot; do
             geisha doc "plot.${mod}" >/dev/null
           done
           geisha test
+          geisha test --release
           cat > /tmp/plot_wasm_smoke.gsa << 'EOF'
           use plot.plot.{ggplot, aes, x, y, geomLine, toSvg, xyTable}
           pub extern "render_demo" def render_demo(): Int = {

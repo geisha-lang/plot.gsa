@@ -61,7 +61,7 @@ pub data ThemeOpt {
     OptPanelSpacing(Float, Float),
 }
 
-pub def applyThemeOpt(th: Theme, opt: ThemeOpt): Theme = match opt {
+pub verified def applyThemeOpt(th: Theme, opt: ThemeOpt): Theme = match opt {
     OptLegendPos(lp) -> MkTheme {
         bg: th.bg, panelBg: th.panelBg, panelBorder: th.panelBorder,
         gridMajor: th.gridMajor, gridMinor: th.gridMinor,
@@ -233,14 +233,14 @@ pub def applyThemeOpt(th: Theme, opt: ThemeOpt): Theme = match opt {
     },
 }
 
-pub def applyThemeOpts(th: Theme, opts: List ThemeOpt): Theme = match opts {
+pub verified def applyThemeOpts(th: Theme, opts: List ThemeOpt): Theme = match opts {
     Nil -> th,
     Cons(h, t) -> applyThemeOpts(applyThemeOpt(th, h), t),
 }
 
 // ---- Built-in Themes ----
 
-pub def themeMinimal(): Theme = MkTheme {
+pub verified def themeMinimal(): Theme = MkTheme {
     bg: hex("#FFFFFF"),
     panelBg: hex("#FFFFFF"),
     panelBorder: transparent(),
@@ -270,7 +270,7 @@ pub def themeMinimal(): Theme = MkTheme {
     legendTextSize: 11.0,
 }
 
-pub def themeGray(): Theme = MkTheme {
+pub verified def themeGray(): Theme = MkTheme {
     bg: hex("#FFFFFF"),
     panelBg: hex("#EBEBEB"),
     panelBorder: transparent(),
@@ -300,7 +300,7 @@ pub def themeGray(): Theme = MkTheme {
     legendTextSize: 11.0,
 }
 
-pub def themeBw(): Theme = MkTheme {
+pub verified def themeBw(): Theme = MkTheme {
     bg: hex("#FFFFFF"),
     panelBg: hex("#FFFFFF"),
     panelBorder: hex("#333333"),
@@ -330,7 +330,7 @@ pub def themeBw(): Theme = MkTheme {
     legendTextSize: 11.0,
 }
 
-pub def themeDark(): Theme = MkTheme {
+pub verified def themeDark(): Theme = MkTheme {
     bg: hex("#0F172A"),
     panelBg: hex("#1E293B"),
     panelBorder: hex("#334155"),
@@ -361,7 +361,7 @@ pub def themeDark(): Theme = MkTheme {
 }
 
 /// Classic publication theme: crisp L-axes, no gridlines.
-pub def themeClassic(): Theme = MkTheme {
+pub verified def themeClassic(): Theme = MkTheme {
     bg: hex("#FFFFFF"),
     panelBg: hex("#FFFFFF"),
     panelBorder: transparent(),
@@ -392,7 +392,7 @@ pub def themeClassic(): Theme = MkTheme {
 }
 
 /// Completely blank canvas theme (ideal for pie/donut charts & polar plots).
-pub def themeVoid(): Theme = MkTheme {
+pub verified def themeVoid(): Theme = MkTheme {
     bg: hex("#FFFFFF"),
     panelBg: transparent(),
     panelBorder: transparent(),

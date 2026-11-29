@@ -96,46 +96,46 @@ use plot.png.{sceneSavePng, sceneSavePngScale}
 // ---- Entry Points (Style A & Style B) ----
 
 /// Style A entry point: `ggplot(src, aes([x("a"), y("b")])) + geomPoint([]) + ...`
-pub def ggplot(src, a): forall d. (PlotSource d) => (d, PlotPart) -> Plot =
+pub verified def ggplot(src, a): forall d. (PlotSource d) => (d, PlotPart) -> Plot =
     applyPlotParts(SinglePlot(makePlotSpec(toPlotTable(src), emptyAes())), [a])
 
 /// Style A without initial aesthetics: `ggplotData(src) + aes([...]) + ...`
-pub def ggplotData(src): forall d. (PlotSource d) => d -> Plot =
+pub verified def ggplotData(src): forall d. (PlotSource d) => d -> Plot =
     SinglePlot(makePlotSpec(toPlotTable(src), emptyAes()))
 
 /// Style B declarative list entry point: `plot(src, [aes([...]), geomLine([...]), themeMinimal()])`
-pub def plot(src, parts): forall d. (PlotSource d) => (d, List PlotPart) -> Plot =
+pub verified def plot(src, parts): forall d. (PlotSource d) => (d, List PlotPart) -> Plot =
     applyPlotParts(SinglePlot(makePlotSpec(toPlotTable(src), emptyAes())), parts)
 
 // ---- Patchwork Composition Helpers (plus `|` and `/`) ----
 
-pub def hstack(plots: List Plot): Plot = HStack {
+pub verified def hstack(plots: List Plot): Plot = HStack {
     plots: plots, weights: None, collectGuides: false,
     title: None, subtitle: None, caption: None,
 }
 
-pub def vstack(plots: List Plot): Plot = VStack {
+pub verified def vstack(plots: List Plot): Plot = VStack {
     plots: plots, weights: None, collectGuides: false,
     title: None, subtitle: None, caption: None,
 }
 
 /// Horizontal stack with custom relative column widths (e.g. `[2.0, 1.0]`).
-pub def hstackWidths(plots: List Plot, widths: List Float): Plot = HStack {
+pub verified def hstackWidths(plots: List Plot, widths: List Float): Plot = HStack {
     plots: plots, weights: Some(widths), collectGuides: false,
     title: None, subtitle: None, caption: None,
 }
 
 /// Vertical stack with custom relative row heights (e.g. `[3.0, 1.0]`).
-pub def vstackHeights(plots: List Plot, heights: List Float): Plot = VStack {
+pub verified def vstackHeights(plots: List Plot, heights: List Float): Plot = VStack {
     plots: plots, weights: Some(heights), collectGuides: false,
     title: None, subtitle: None, caption: None,
 }
 
 /// Collect shared legends at the patchwork level and hide redundant child legends.
-pub def collectGuides(): PlotPart = PartCollectGuides(true)
+pub verified def collectGuides(): PlotPart = PartCollectGuides(true)
 
 /// Attach a super-title, super-subtitle, and/or super-caption to a patchwork composite.
-pub def plotAnnotation(t: String, st: String, cap: String): PlotPart = PartPatchAnnotation(
+pub verified def plotAnnotation(t: String, st: String, cap: String): PlotPart = PartPatchAnnotation(
     if (strLen(t) > 0) Some(t) else None,
     if (strLen(st) > 0) Some(st) else None,
     if (strLen(cap) > 0) Some(cap) else None,
@@ -143,218 +143,218 @@ pub def plotAnnotation(t: String, st: String, cap: String): PlotPart = PartPatch
 
 // ---- Aesthetic Mapping Constructors ----
 
-pub def aes(attrs: List AesAttr): PlotPart = PartAes(buildAes(attrs))
-pub def aesXY(xCol: String, yCol: String): PlotPart = PartAes(buildAes([AesX(xCol), AesY(yCol)]))
+pub verified def aes(attrs: List AesAttr): PlotPart = PartAes(buildAes(attrs))
+pub verified def aesXY(xCol: String, yCol: String): PlotPart = PartAes(buildAes([AesX(xCol), AesY(yCol)]))
 
-pub def x(col: String): AesAttr = AesX(col)
-pub def y(col: String): AesAttr = AesY(col)
-pub def ymin(col: String): AesAttr = AesYMin(col)
-pub def ymax(col: String): AesAttr = AesYMax(col)
-pub def xmin(col: String): AesAttr = AesXMin(col)
-pub def xmax(col: String): AesAttr = AesXMax(col)
-pub def xend(col: String): AesAttr = AesXEnd(col)
-pub def yend(col: String): AesAttr = AesYEnd(col)
-pub def openPx(col: String): AesAttr = AesOpen(col)
-pub def highPx(col: String): AesAttr = AesHigh(col)
-pub def lowPx(col: String): AesAttr = AesLow(col)
-pub def closePx(col: String): AesAttr = AesClose(col)
-pub def color(col: String): AesAttr = AesColor(col)
-pub def fill(col: String): AesAttr = AesFill(col)
-pub def size(col: String): AesAttr = AesSize(col)
-pub def shape(col: String): AesAttr = AesShape(col)
-pub def linetype(col: String): AesAttr = AesLinetype(col)
-pub def alphaCol(col: String): AesAttr = AesAlpha(col)
-pub def group(col: String): AesAttr = AesGroup(col)
-pub def label(col: String): AesAttr = AesLabel(col)
+pub verified def x(col: String): AesAttr = AesX(col)
+pub verified def y(col: String): AesAttr = AesY(col)
+pub verified def ymin(col: String): AesAttr = AesYMin(col)
+pub verified def ymax(col: String): AesAttr = AesYMax(col)
+pub verified def xmin(col: String): AesAttr = AesXMin(col)
+pub verified def xmax(col: String): AesAttr = AesXMax(col)
+pub verified def xend(col: String): AesAttr = AesXEnd(col)
+pub verified def yend(col: String): AesAttr = AesYEnd(col)
+pub verified def openPx(col: String): AesAttr = AesOpen(col)
+pub verified def highPx(col: String): AesAttr = AesHigh(col)
+pub verified def lowPx(col: String): AesAttr = AesLow(col)
+pub verified def closePx(col: String): AesAttr = AesClose(col)
+pub verified def color(col: String): AesAttr = AesColor(col)
+pub verified def fill(col: String): AesAttr = AesFill(col)
+pub verified def size(col: String): AesAttr = AesSize(col)
+pub verified def shape(col: String): AesAttr = AesShape(col)
+pub verified def linetype(col: String): AesAttr = AesLinetype(col)
+pub verified def alphaCol(col: String): AesAttr = AesAlpha(col)
+pub verified def group(col: String): AesAttr = AesGroup(col)
+pub verified def label(col: String): AesAttr = AesLabel(col)
 
 // ---- Layer Option Constructors ----
 
-pub def colorHex(h: String): GeomOpt = OptColor(hex(h))
-pub def fillHex(h: String): GeomOpt = OptFill(hex(h))
-pub def colorVal(c: Color): GeomOpt = OptColor(c)
-pub def fillVal(c: Color): GeomOpt = OptFill(c)
-pub def alpha(a: Float): GeomOpt = OptAlpha(a)
-pub def pointSize(s: Float): GeomOpt = OptSize(s)
-pub def textSize(s: Float): GeomOpt = OptSize(s)
-pub def lineWidth(w: Float): GeomOpt = OptLineWidth(w)
-pub def solid(): GeomOpt = OptLineStyle(LineSolid)
-pub def dashed(): GeomOpt = OptLineStyle(LineDashed)
-pub def dotted(): GeomOpt = OptLineStyle(LineDotted)
-pub def dotDash(): GeomOpt = OptLineStyle(LineDotDash)
-pub def pointShape(sh: PointShape): GeomOpt = OptShape(sh)
-pub def bins(n: Int): GeomOpt = OptBins(n)
-pub def histDensity(): GeomOpt = OptHistDensity(true)
-pub def barWidth(w: Float): GeomOpt = OptBarWidth(w)
-pub def positionDodge(): GeomOpt = OptPosition(PosDodge)
-pub def positionIdentity(): GeomOpt = OptPosition(PosIdentity)
-pub def positionStack(): GeomOpt = OptPosition(PosStack)
-pub def positionFill(): GeomOpt = OptPosition(PosFill)
-pub def positionJitter(w: Float, h: Float): GeomOpt = OptPosition(PosJitter(w, h))
-pub def smoothOls(): GeomOpt = OptSmoothMethod(SmoothOls)
-pub def smoothLoess(span: Float): GeomOpt = OptSmoothMethod(SmoothLoess(span))
-pub def smoothRolling(window: Int): GeomOpt = OptSmoothMethod(SmoothRolling(window))
-pub def se(show: Bool): GeomOpt = OptSe(show)
-pub def bwAdjust(adj: Float): GeomOpt = OptBwAdjust(adj)
-pub def nudge(dx: Float, dy: Float): GeomOpt = OptNudge(dx, dy)
-pub def arrowHead(len: Float): GeomOpt = OptArrowHead(len)
-pub def upDownColors(upHex: String, downHex: String): GeomOpt = OptUpDownColors(hex(upHex), hex(downHex))
-pub def onSecY(): GeomOpt = OptSecY(true)
-pub def layerAes(attrs: List AesAttr): GeomOpt = OptAes(attrs)
-pub def layerData(src): forall d. (PlotSource d) => d -> GeomOpt = OptData(toPlotTable(src))
+pub verified def colorHex(h: String): GeomOpt = OptColor(hex(h))
+pub verified def fillHex(h: String): GeomOpt = OptFill(hex(h))
+pub verified def colorVal(c: Color): GeomOpt = OptColor(c)
+pub verified def fillVal(c: Color): GeomOpt = OptFill(c)
+pub verified def alpha(a: Float): GeomOpt = OptAlpha(a)
+pub verified def pointSize(s: Float): GeomOpt = OptSize(s)
+pub verified def textSize(s: Float): GeomOpt = OptSize(s)
+pub verified def lineWidth(w: Float): GeomOpt = OptLineWidth(w)
+pub verified def solid(): GeomOpt = OptLineStyle(LineSolid)
+pub verified def dashed(): GeomOpt = OptLineStyle(LineDashed)
+pub verified def dotted(): GeomOpt = OptLineStyle(LineDotted)
+pub verified def dotDash(): GeomOpt = OptLineStyle(LineDotDash)
+pub verified def pointShape(sh: PointShape): GeomOpt = OptShape(sh)
+pub verified def bins(n: Int): GeomOpt = OptBins(n)
+pub verified def histDensity(): GeomOpt = OptHistDensity(true)
+pub verified def barWidth(w: Float): GeomOpt = OptBarWidth(w)
+pub verified def positionDodge(): GeomOpt = OptPosition(PosDodge)
+pub verified def positionIdentity(): GeomOpt = OptPosition(PosIdentity)
+pub verified def positionStack(): GeomOpt = OptPosition(PosStack)
+pub verified def positionFill(): GeomOpt = OptPosition(PosFill)
+pub verified def positionJitter(w: Float, h: Float): GeomOpt = OptPosition(PosJitter(w, h))
+pub verified def smoothOls(): GeomOpt = OptSmoothMethod(SmoothOls)
+pub verified def smoothLoess(span: Float): GeomOpt = OptSmoothMethod(SmoothLoess(span))
+pub verified def smoothRolling(window: Int): GeomOpt = OptSmoothMethod(SmoothRolling(window))
+pub verified def se(show: Bool): GeomOpt = OptSe(show)
+pub verified def bwAdjust(adj: Float): GeomOpt = OptBwAdjust(adj)
+pub verified def nudge(dx: Float, dy: Float): GeomOpt = OptNudge(dx, dy)
+pub verified def arrowHead(len: Float): GeomOpt = OptArrowHead(len)
+pub verified def upDownColors(upHex: String, downHex: String): GeomOpt = OptUpDownColors(hex(upHex), hex(downHex))
+pub verified def onSecY(): GeomOpt = OptSecY(true)
+pub verified def layerAes(attrs: List AesAttr): GeomOpt = OptAes(attrs)
+pub verified def layerData(src): forall d. (PlotSource d) => d -> GeomOpt = OptData(toPlotTable(src))
 
 // ---- Geoms ----
 
-pub def geomPoint(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomPoint, style: buildLayerStyle(opts) })
-pub def geomLine(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomLine, style: buildLayerStyle(opts) })
-pub def geomPath(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomPath, style: buildLayerStyle(opts) })
-pub def geomStep(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomStep, style: buildLayerStyle(opts) })
-pub def geomArea(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomArea, style: buildLayerStyleWithDefaultPos(PosIdentity, opts) })
-pub def geomRibbon(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomRibbon, style: buildLayerStyle(opts) })
-pub def geomCol(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomCol, style: buildLayerStyleWithDefaultPos(PosDodge, opts) })
+pub verified def geomPoint(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomPoint, style: buildLayerStyle(opts) })
+pub verified def geomLine(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomLine, style: buildLayerStyle(opts) })
+pub verified def geomPath(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomPath, style: buildLayerStyle(opts) })
+pub verified def geomStep(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomStep, style: buildLayerStyle(opts) })
+pub verified def geomArea(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomArea, style: buildLayerStyleWithDefaultPos(PosIdentity, opts) })
+pub verified def geomRibbon(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomRibbon, style: buildLayerStyle(opts) })
+pub verified def geomCol(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomCol, style: buildLayerStyleWithDefaultPos(PosDodge, opts) })
 /// True StatCount bar chart (counts rows per category; default stacked, or pass `positionDodge()` / `positionFill()`).
-pub def geomBar(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomBar, style: buildLayerStyleWithDefaultPos(PosStack, opts) })
-pub def geomHist(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomHist, style: buildLayerStyleWithDefaultPos(PosStack, opts) })
-pub def geomBoxplot(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomBoxplot, style: buildLayerStyle(opts) })
-pub def geomViolin(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomViolin, style: buildLayerStyle(opts) })
-pub def geomDensity(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomDensity, style: buildLayerStyle(opts) })
-pub def geomEcdf(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomEcdf, style: buildLayerStyle(opts) })
-pub def geomRug(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomRug, style: buildLayerStyle(opts) })
-pub def geomQq(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomQq, style: buildLayerStyle(opts) })
-pub def geomTile(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomTile, style: buildLayerStyle(opts) })
-pub def geomRect(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomRect, style: buildLayerStyle(opts) })
-pub def geomErrorbar(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomErrorbar, style: buildLayerStyle(opts) })
-pub def geomLinerange(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomLinerange, style: buildLayerStyle(opts) })
-pub def geomPointrange(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomPointrange, style: buildLayerStyle(opts) })
-pub def geomSegment(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomSegment, style: buildLayerStyle(opts) })
-pub def geomArrow(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomArrow, style: buildLayerStyle(opts) })
-pub def geomHline(yVal: Float, opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomHline(yVal), style: buildLayerStyle(opts) })
-pub def geomVline(xVal: Float, opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomVline(xVal), style: buildLayerStyle(opts) })
-pub def geomAbline(slope: Float, intercept: Float, opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomAbline(slope, intercept), style: buildLayerStyle(opts) })
-pub def geomText(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomText, style: buildLayerStyle(opts) })
-pub def geomLabel(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomLabel, style: buildLayerStyle(opts) })
-pub def geomSmooth(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomSmooth, style: buildLayerStyle(opts) })
-pub def geomCandlestick(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomCandlestick, style: buildLayerStyle(opts) })
-pub def geomOhlc(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomOhlc, style: buildLayerStyle(opts) })
+pub verified def geomBar(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomBar, style: buildLayerStyleWithDefaultPos(PosStack, opts) })
+pub verified def geomHist(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomHist, style: buildLayerStyleWithDefaultPos(PosStack, opts) })
+pub verified def geomBoxplot(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomBoxplot, style: buildLayerStyle(opts) })
+pub verified def geomViolin(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomViolin, style: buildLayerStyle(opts) })
+pub verified def geomDensity(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomDensity, style: buildLayerStyle(opts) })
+pub verified def geomEcdf(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomEcdf, style: buildLayerStyle(opts) })
+pub verified def geomRug(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomRug, style: buildLayerStyle(opts) })
+pub verified def geomQq(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomQq, style: buildLayerStyle(opts) })
+pub verified def geomTile(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomTile, style: buildLayerStyle(opts) })
+pub verified def geomRect(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomRect, style: buildLayerStyle(opts) })
+pub verified def geomErrorbar(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomErrorbar, style: buildLayerStyle(opts) })
+pub verified def geomLinerange(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomLinerange, style: buildLayerStyle(opts) })
+pub verified def geomPointrange(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomPointrange, style: buildLayerStyle(opts) })
+pub verified def geomSegment(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomSegment, style: buildLayerStyle(opts) })
+pub verified def geomArrow(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomArrow, style: buildLayerStyle(opts) })
+pub verified def geomHline(yVal: Float, opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomHline(yVal), style: buildLayerStyle(opts) })
+pub verified def geomVline(xVal: Float, opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomVline(xVal), style: buildLayerStyle(opts) })
+pub verified def geomAbline(slope: Float, intercept: Float, opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomAbline(slope, intercept), style: buildLayerStyle(opts) })
+pub verified def geomText(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomText, style: buildLayerStyle(opts) })
+pub verified def geomLabel(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomLabel, style: buildLayerStyle(opts) })
+pub verified def geomSmooth(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomSmooth, style: buildLayerStyle(opts) })
+pub verified def geomCandlestick(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomCandlestick, style: buildLayerStyle(opts) })
+pub verified def geomOhlc(opts: List GeomOpt): PlotPart = PartLayer(MkLayer { kind: GeomOhlc, style: buildLayerStyle(opts) })
 
 // ---- Standalone Data-Free Annotations ----
 
-pub def annotateText(xv: Float, yv: Float, txt: String, opts: List GeomOpt): PlotPart =
+pub verified def annotateText(xv: Float, yv: Float, txt: String, opts: List GeomOpt): PlotPart =
     PartLayer(MkLayer { kind: GeomAnnotate(AnnotText { x: xv, y: yv, text: txt }), style: buildLayerStyle(opts) })
 
-pub def annotateRect(x0: Float, x1: Float, y0: Float, y1: Float, opts: List GeomOpt): PlotPart =
+pub verified def annotateRect(x0: Float, x1: Float, y0: Float, y1: Float, opts: List GeomOpt): PlotPart =
     PartLayer(MkLayer { kind: GeomAnnotate(AnnotRect { xmin: x0, xmax: x1, ymin: y0, ymax: y1 }), style: buildLayerStyle(opts) })
 
-pub def annotateSegment(x0: Float, y0: Float, x1: Float, y1: Float, opts: List GeomOpt): PlotPart =
+pub verified def annotateSegment(x0: Float, y0: Float, x1: Float, y1: Float, opts: List GeomOpt): PlotPart =
     PartLayer(MkLayer { kind: GeomAnnotate(AnnotSegment { x: x0, y: y0, xend: x1, yend: y1, arrow: false }), style: buildLayerStyle(opts) })
 
-pub def annotateArrow(x0: Float, y0: Float, x1: Float, y1: Float, opts: List GeomOpt): PlotPart =
+pub verified def annotateArrow(x0: Float, y0: Float, x1: Float, y1: Float, opts: List GeomOpt): PlotPart =
     PartLayer(MkLayer { kind: GeomAnnotate(AnnotSegment { x: x0, y: y0, xend: x1, yend: y1, arrow: true }), style: buildLayerStyle(opts) })
 
 // ---- Scales, Transforms, Formatters, Breaks, Secondary Axis ----
 
-pub def scaleXLog10(): PlotPart = PartScaleX(TransLog10)
-pub def scaleYLog10(): PlotPart = PartScaleY(TransLog10)
-pub def scaleXSymlog(linthresh: Float): PlotPart = PartScaleX(TransSymlog(linthresh))
-pub def scaleYSymlog(linthresh: Float): PlotPart = PartScaleY(TransSymlog(linthresh))
-pub def scaleXSqrt(): PlotPart = PartScaleX(TransSqrt)
-pub def scaleYSqrt(): PlotPart = PartScaleY(TransSqrt)
-pub def scaleXReverse(): PlotPart = PartScaleX(TransReverse)
-pub def scaleYReverse(): PlotPart = PartScaleY(TransReverse)
-pub def scaleXTime(): PlotPart = PartScaleX(TransTime)
-pub def scaleYTime(): PlotPart = PartScaleY(TransTime)
+pub verified def scaleXLog10(): PlotPart = PartScaleX(TransLog10)
+pub verified def scaleYLog10(): PlotPart = PartScaleY(TransLog10)
+pub verified def scaleXSymlog(linthresh: Float): PlotPart = PartScaleX(TransSymlog(linthresh))
+pub verified def scaleYSymlog(linthresh: Float): PlotPart = PartScaleY(TransSymlog(linthresh))
+pub verified def scaleXSqrt(): PlotPart = PartScaleX(TransSqrt)
+pub verified def scaleYSqrt(): PlotPart = PartScaleY(TransSqrt)
+pub verified def scaleXReverse(): PlotPart = PartScaleX(TransReverse)
+pub verified def scaleYReverse(): PlotPart = PartScaleY(TransReverse)
+pub verified def scaleXTime(): PlotPart = PartScaleX(TransTime)
+pub verified def scaleYTime(): PlotPart = PartScaleY(TransTime)
 
-pub def scaleXFormat(fmt: TickFormat): PlotPart = PartXFormat(fmt)
-pub def scaleYFormat(fmt: TickFormat): PlotPart = PartYFormat(fmt)
-pub def scaleXBreaks(bs: List Float): PlotPart = PartXBreaks(bs)
-pub def scaleYBreaks(bs: List Float): PlotPart = PartYBreaks(bs)
-pub def scaleXPercent(decimals: Int): PlotPart = PartXFormat(FmtPercent(decimals))
-pub def scaleYPercent(decimals: Int): PlotPart = PartYFormat(FmtPercent(decimals))
-pub def scaleYCurrency(sym: String, decimals: Int): PlotPart = PartYFormat(FmtCurrency(sym, decimals))
-pub def scaleYCompact(): PlotPart = PartYFormat(FmtCompact)
-pub def scaleYSci(decimals: Int): PlotPart = PartYFormat(FmtSci(decimals))
-pub def scaleXUnit(prefix: String, suffix: String, decimals: Int): PlotPart = PartXFormat(FmtUnit(prefix, suffix, decimals))
-pub def scaleYUnit(prefix: String, suffix: String, decimals: Int): PlotPart = PartYFormat(FmtUnit(prefix, suffix, decimals))
+pub verified def scaleXFormat(fmt: TickFormat): PlotPart = PartXFormat(fmt)
+pub verified def scaleYFormat(fmt: TickFormat): PlotPart = PartYFormat(fmt)
+pub verified def scaleXBreaks(bs: List Float): PlotPart = PartXBreaks(bs)
+pub verified def scaleYBreaks(bs: List Float): PlotPart = PartYBreaks(bs)
+pub verified def scaleXPercent(decimals: Int): PlotPart = PartXFormat(FmtPercent(decimals))
+pub verified def scaleYPercent(decimals: Int): PlotPart = PartYFormat(FmtPercent(decimals))
+pub verified def scaleYCurrency(sym: String, decimals: Int): PlotPart = PartYFormat(FmtCurrency(sym, decimals))
+pub verified def scaleYCompact(): PlotPart = PartYFormat(FmtCompact)
+pub verified def scaleYSci(decimals: Int): PlotPart = PartYFormat(FmtSci(decimals))
+pub verified def scaleXUnit(prefix: String, suffix: String, decimals: Int): PlotPart = PartXFormat(FmtUnit(prefix, suffix, decimals))
+pub verified def scaleYUnit(prefix: String, suffix: String, decimals: Int): PlotPart = PartYFormat(FmtUnit(prefix, suffix, decimals))
 
-pub def xlim(lo: Float, hi: Float): PlotPart = PartXLim(lo, hi)
-pub def ylim(lo: Float, hi: Float): PlotPart = PartYLim(lo, hi)
-pub def scaleSizeRange(rMin: Float, rMax: Float): PlotPart = PartSizeRange(rMin, rMax)
+pub verified def xlim(lo: Float, hi: Float): PlotPart = PartXLim(lo, hi)
+pub verified def ylim(lo: Float, hi: Float): PlotPart = PartYLim(lo, hi)
+pub verified def scaleSizeRange(rMin: Float, rMax: Float): PlotPart = PartSizeRange(rMin, rMax)
 
 /// Linear secondary Y axis: `secY = primaryY * scale + offset`.
-pub def secYAxisLinear(scale: Float, offset: Float, lbl: String, fmt: TickFormat): PlotPart =
+pub verified def secYAxisLinear(scale: Float, offset: Float, lbl: String, fmt: TickFormat): PlotPart =
     PartSecYAxis(SecAxisLinear { scale: scale, offset: offset, label: lbl, fmt: fmt, color: None })
 
 /// Auto-scaled secondary Y axis for layers tagged with `onSecY()`.
-pub def secYAxisAuto(lbl: String, fmt: TickFormat): PlotPart =
+pub verified def secYAxisAuto(lbl: String, fmt: TickFormat): PlotPart =
     PartSecYAxis(SecAxisAuto { label: lbl, fmt: fmt, color: None })
 
 /// Auto-scaled secondary Y axis with explicit accent color.
-pub def secYAxisAutoColored(lbl: String, fmt: TickFormat, hexCol: String): PlotPart =
+pub verified def secYAxisAutoColored(lbl: String, fmt: TickFormat, hexCol: String): PlotPart =
     PartSecYAxis(SecAxisAuto { label: lbl, fmt: fmt, color: Some(hex(hexCol)) })
 
 // ---- Coordinates ----
 
-pub def coordFlip(): PlotPart = PartCoordFlip
-pub def coordFixed(ratio: Float): PlotPart = PartCoordFixed(ratio)
+pub verified def coordFlip(): PlotPart = PartCoordFlip
+pub verified def coordFixed(ratio: Float): PlotPart = PartCoordFixed(ratio)
 /// Zoom viewport without dropping data from statistical layers (`geomSmooth`, `geomBoxplot`, etc.).
-pub def coordCartesian(xl: Option (Float, Float), yl: Option (Float, Float)): PlotPart = PartCoordCartesian(xl, yl)
+pub verified def coordCartesian(xl: Option (Float, Float), yl: Option (Float, Float)): PlotPart = PartCoordCartesian(xl, yl)
 /// Polar coordinates (`thetaY = true` for pie/donut; `innerRadius` in `[0, 0.85]`).
-pub def coordPolar(thetaY: Bool, innerRadius: Float, startAngleDeg: Float): PlotPart =
+pub verified def coordPolar(thetaY: Bool, innerRadius: Float, startAngleDeg: Float): PlotPart =
     PartCoord(CoordPolar { thetaY: thetaY, innerRadius: innerRadius, startAngle: startAngleDeg })
-pub def coordPie(): PlotPart = PartCoord(CoordPolar { thetaY: true, innerRadius: 0.0, startAngle: 0.0 })
-pub def coordDonut(innerRadius: Float): PlotPart = PartCoord(CoordPolar { thetaY: true, innerRadius: innerRadius, startAngle: 0.0 })
+pub verified def coordPie(): PlotPart = PartCoord(CoordPolar { thetaY: true, innerRadius: 0.0, startAngle: 0.0 })
+pub verified def coordDonut(innerRadius: Float): PlotPart = PartCoord(CoordPolar { thetaY: true, innerRadius: innerRadius, startAngle: 0.0 })
 
 // ---- Facets ----
 
-pub def facetWrap(col: String, ncol: Int): PlotPart =
+pub verified def facetWrap(col: String, ncol: Int): PlotPart =
     PartFacet(FacetWrap { col: col, ncol: ncol, scales: FacetFixed })
-pub def facetWrapFreeX(col: String, ncol: Int): PlotPart =
+pub verified def facetWrapFreeX(col: String, ncol: Int): PlotPart =
     PartFacet(FacetWrap { col: col, ncol: ncol, scales: FacetFreeX })
-pub def facetWrapFreeY(col: String, ncol: Int): PlotPart =
+pub verified def facetWrapFreeY(col: String, ncol: Int): PlotPart =
     PartFacet(FacetWrap { col: col, ncol: ncol, scales: FacetFreeY })
-pub def facetWrapFree(col: String, ncol: Int): PlotPart =
+pub verified def facetWrapFree(col: String, ncol: Int): PlotPart =
     PartFacet(FacetWrap { col: col, ncol: ncol, scales: FacetFree })
 
-pub def facetGrid(rowCol: String, colCol: String): PlotPart =
+pub verified def facetGrid(rowCol: String, colCol: String): PlotPart =
     PartFacet(FacetGrid { rowCol: rowCol, colCol: colCol, scales: FacetFixed })
-pub def facetGridFree(rowCol: String, colCol: String, scales: FacetScale): PlotPart =
+pub verified def facetGridFree(rowCol: String, colCol: String, scales: FacetScale): PlotPart =
     PartFacet(FacetGrid { rowCol: rowCol, colCol: colCol, scales: scales })
 
 // ---- Color & Fill Scales (Independent!) ----
 
-pub def scaleColorOkabeIto(): PlotPart = PartColorScale(MkColorScale { palette: PalOkabeIto, limits: None, midpoint: None, title: None })
-pub def scaleColorTableau10(): PlotPart = PartColorScale(MkColorScale { palette: PalTableau10, limits: None, midpoint: None, title: None })
-pub def scaleColorSet2(): PlotPart = PartColorScale(MkColorScale { palette: PalSet2, limits: None, midpoint: None, title: None })
-pub def scaleColorPaired(): PlotPart = PartColorScale(MkColorScale { palette: PalPaired, limits: None, midpoint: None, title: None })
-pub def scaleColorViridis(): PlotPart = PartColorScale(MkColorScale { palette: PalViridis, limits: None, midpoint: None, title: None })
-pub def scaleColorPlasma(): PlotPart = PartColorScale(MkColorScale { palette: PalPlasma, limits: None, midpoint: None, title: None })
-pub def scaleColorManual(pairs: List (String, Color)): PlotPart = PartColorScale(MkColorScale { palette: PalManual(pairs), limits: None, midpoint: None, title: None })
-pub def scaleColorList(cs: List Color): PlotPart = PartColorScale(MkColorScale { palette: PalCustomList(cs), limits: None, midpoint: None, title: None })
-pub def scaleColorGradient(loHex: String, hiHex: String): PlotPart =
+pub verified def scaleColorOkabeIto(): PlotPart = PartColorScale(MkColorScale { palette: PalOkabeIto, limits: None, midpoint: None, title: None })
+pub verified def scaleColorTableau10(): PlotPart = PartColorScale(MkColorScale { palette: PalTableau10, limits: None, midpoint: None, title: None })
+pub verified def scaleColorSet2(): PlotPart = PartColorScale(MkColorScale { palette: PalSet2, limits: None, midpoint: None, title: None })
+pub verified def scaleColorPaired(): PlotPart = PartColorScale(MkColorScale { palette: PalPaired, limits: None, midpoint: None, title: None })
+pub verified def scaleColorViridis(): PlotPart = PartColorScale(MkColorScale { palette: PalViridis, limits: None, midpoint: None, title: None })
+pub verified def scaleColorPlasma(): PlotPart = PartColorScale(MkColorScale { palette: PalPlasma, limits: None, midpoint: None, title: None })
+pub verified def scaleColorManual(pairs: List (String, Color)): PlotPart = PartColorScale(MkColorScale { palette: PalManual(pairs), limits: None, midpoint: None, title: None })
+pub verified def scaleColorList(cs: List Color): PlotPart = PartColorScale(MkColorScale { palette: PalCustomList(cs), limits: None, midpoint: None, title: None })
+pub verified def scaleColorGradient(loHex: String, hiHex: String): PlotPart =
     PartColorScale(MkColorScale { palette: PalGradient(hex(loHex), hex(hiHex)), limits: None, midpoint: None, title: None })
-pub def scaleColorGradient2(loHex: String, midHex: String, hiHex: String, midpoint: Float): PlotPart =
+pub verified def scaleColorGradient2(loHex: String, midHex: String, hiHex: String, midpoint: Float): PlotPart =
     PartColorScale(MkColorScale { palette: PalGradient2(hex(loHex), hex(midHex), hex(hiHex)), limits: None, midpoint: Some(midpoint), title: None })
 
-pub def scaleFillOkabeIto(): PlotPart = PartFillScale(MkColorScale { palette: PalOkabeIto, limits: None, midpoint: None, title: None })
-pub def scaleFillTableau10(): PlotPart = PartFillScale(MkColorScale { palette: PalTableau10, limits: None, midpoint: None, title: None })
-pub def scaleFillSet2(): PlotPart = PartFillScale(MkColorScale { palette: PalSet2, limits: None, midpoint: None, title: None })
-pub def scaleFillViridis(): PlotPart = PartFillScale(MkColorScale { palette: PalViridis, limits: None, midpoint: None, title: None })
-pub def scaleFillPlasma(): PlotPart = PartFillScale(MkColorScale { palette: PalPlasma, limits: None, midpoint: None, title: None })
-pub def scaleFillInferno(): PlotPart = PartFillScale(MkColorScale { palette: PalInferno, limits: None, midpoint: None, title: None })
-pub def scaleFillDiverging(): PlotPart = PartFillScale(MkColorScale { palette: PalDiverging, limits: None, midpoint: None, title: None })
-pub def scaleFillDivergingMid(midpoint: Float, lo: Float, hi: Float): PlotPart =
+pub verified def scaleFillOkabeIto(): PlotPart = PartFillScale(MkColorScale { palette: PalOkabeIto, limits: None, midpoint: None, title: None })
+pub verified def scaleFillTableau10(): PlotPart = PartFillScale(MkColorScale { palette: PalTableau10, limits: None, midpoint: None, title: None })
+pub verified def scaleFillSet2(): PlotPart = PartFillScale(MkColorScale { palette: PalSet2, limits: None, midpoint: None, title: None })
+pub verified def scaleFillViridis(): PlotPart = PartFillScale(MkColorScale { palette: PalViridis, limits: None, midpoint: None, title: None })
+pub verified def scaleFillPlasma(): PlotPart = PartFillScale(MkColorScale { palette: PalPlasma, limits: None, midpoint: None, title: None })
+pub verified def scaleFillInferno(): PlotPart = PartFillScale(MkColorScale { palette: PalInferno, limits: None, midpoint: None, title: None })
+pub verified def scaleFillDiverging(): PlotPart = PartFillScale(MkColorScale { palette: PalDiverging, limits: None, midpoint: None, title: None })
+pub verified def scaleFillDivergingMid(midpoint: Float, lo: Float, hi: Float): PlotPart =
     PartFillScale(MkColorScale { palette: PalDiverging, limits: Some((lo, hi)), midpoint: Some(midpoint), title: None })
-pub def scaleFillRdYlGn(): PlotPart = PartFillScale(MkColorScale { palette: PalRdYlGn, limits: None, midpoint: None, title: None })
-pub def scaleFillGrayscale(): PlotPart = PartFillScale(MkColorScale { palette: PalGrayscale, limits: None, midpoint: None, title: None })
-pub def scaleFillManual(pairs: List (String, Color)): PlotPart = PartFillScale(MkColorScale { palette: PalManual(pairs), limits: None, midpoint: None, title: None })
-pub def scaleFillGradient(loHex: String, hiHex: String): PlotPart =
+pub verified def scaleFillRdYlGn(): PlotPart = PartFillScale(MkColorScale { palette: PalRdYlGn, limits: None, midpoint: None, title: None })
+pub verified def scaleFillGrayscale(): PlotPart = PartFillScale(MkColorScale { palette: PalGrayscale, limits: None, midpoint: None, title: None })
+pub verified def scaleFillManual(pairs: List (String, Color)): PlotPart = PartFillScale(MkColorScale { palette: PalManual(pairs), limits: None, midpoint: None, title: None })
+pub verified def scaleFillGradient(loHex: String, hiHex: String): PlotPart =
     PartFillScale(MkColorScale { palette: PalGradient(hex(loHex), hex(hiHex)), limits: None, midpoint: None, title: None })
-pub def scaleFillGradient2(loHex: String, midHex: String, hiHex: String, midpoint: Float): PlotPart =
+pub verified def scaleFillGradient2(loHex: String, midHex: String, hiHex: String, midpoint: Float): PlotPart =
     PartFillScale(MkColorScale { palette: PalGradient2(hex(loHex), hex(midHex), hex(hiHex)), limits: None, midpoint: Some(midpoint), title: None })
 
 // ---- Labels & Themes ----
 
 /// Set title, x-axis label, and y-axis label. Passing `""` for x/y explicitly hides that axis label.
-pub def labs(t: String, xLab: String, yLab: String): PlotPart =
+pub verified def labs(t: String, xLab: String, yLab: String): PlotPart =
     PartLabs(MkLabels {
         title: if (strLen(t) > 0) Some(t) else None,
         subtitle: None,
@@ -364,42 +364,42 @@ pub def labs(t: String, xLab: String, yLab: String): PlotPart =
         legendTitle: None,
     })
 
-pub def title(t: String): PlotPart =
+pub verified def title(t: String): PlotPart =
     PartLabs(MkLabels { title: Some(t), subtitle: None, caption: None, xLabel: LblAuto, yLabel: LblAuto, legendTitle: None })
-pub def subtitle(st: String): PlotPart =
+pub verified def subtitle(st: String): PlotPart =
     PartLabs(MkLabels { title: None, subtitle: Some(st), caption: None, xLabel: LblAuto, yLabel: LblAuto, legendTitle: None })
-pub def caption(c: String): PlotPart =
+pub verified def caption(c: String): PlotPart =
     PartLabs(MkLabels { title: None, subtitle: None, caption: Some(c), xLabel: LblAuto, yLabel: LblAuto, legendTitle: None })
-pub def xlab(xl: String): PlotPart =
+pub verified def xlab(xl: String): PlotPart =
     PartLabs(MkLabels { title: None, subtitle: None, caption: None, xLabel: if (strLen(xl) > 0) LblSet(xl) else LblHidden, yLabel: LblAuto, legendTitle: None })
-pub def ylab(yl: String): PlotPart =
+pub verified def ylab(yl: String): PlotPart =
     PartLabs(MkLabels { title: None, subtitle: None, caption: None, xLabel: LblAuto, yLabel: if (strLen(yl) > 0) LblSet(yl) else LblHidden, legendTitle: None })
-pub def legendTitle(lt: String): PlotPart =
+pub verified def legendTitle(lt: String): PlotPart =
     PartLabs(MkLabels { title: None, subtitle: None, caption: None, xLabel: LblAuto, yLabel: LblAuto, legendTitle: Some(lt) })
 
-pub def noLegend(): PlotPart = PartShowLegend(false)
-pub def legendPosition(pos: LegendPosition): PlotPart = PartThemeOpts([OptLegendPos(pos)])
-pub def legendBottom(): PlotPart = PartThemeOpts([OptLegendPos(LegendBottom)])
-pub def legendTop(): PlotPart = PartThemeOpts([OptLegendPos(LegendTop)])
-pub def legendLeft(): PlotPart = PartThemeOpts([OptLegendPos(LegendLeft)])
-pub def legendRight(): PlotPart = PartThemeOpts([OptLegendPos(LegendRight)])
-pub def axisTextXAngle(deg: Float): PlotPart = PartThemeOpts([OptAxisTextXAngle(deg)])
-pub def themeOpts(opts: List ThemeOpt): PlotPart = PartThemeOpts(opts)
+pub verified def noLegend(): PlotPart = PartShowLegend(false)
+pub verified def legendPosition(pos: LegendPosition): PlotPart = PartThemeOpts([OptLegendPos(pos)])
+pub verified def legendBottom(): PlotPart = PartThemeOpts([OptLegendPos(LegendBottom)])
+pub verified def legendTop(): PlotPart = PartThemeOpts([OptLegendPos(LegendTop)])
+pub verified def legendLeft(): PlotPart = PartThemeOpts([OptLegendPos(LegendLeft)])
+pub verified def legendRight(): PlotPart = PartThemeOpts([OptLegendPos(LegendRight)])
+pub verified def axisTextXAngle(deg: Float): PlotPart = PartThemeOpts([OptAxisTextXAngle(deg)])
+pub verified def themeOpts(opts: List ThemeOpt): PlotPart = PartThemeOpts(opts)
 
-pub def themeMinimal(): PlotPart = PartTheme(mkThemeMinimal())
-pub def themeGray(): PlotPart = PartTheme(mkThemeGray())
-pub def themeBw(): PlotPart = PartTheme(mkThemeBw())
-pub def themeDark(): PlotPart = PartTheme(mkThemeDark())
-pub def themeClassic(): PlotPart = PartTheme(mkThemeClassic())
-pub def themeVoid(): PlotPart = PartTheme(mkThemeVoid())
-pub def withTheme(th: Theme): PlotPart = PartTheme(th)
+pub verified def themeMinimal(): PlotPart = PartTheme(mkThemeMinimal())
+pub verified def themeGray(): PlotPart = PartTheme(mkThemeGray())
+pub verified def themeBw(): PlotPart = PartTheme(mkThemeBw())
+pub verified def themeDark(): PlotPart = PartTheme(mkThemeDark())
+pub verified def themeClassic(): PlotPart = PartTheme(mkThemeClassic())
+pub verified def themeVoid(): PlotPart = PartTheme(mkThemeVoid())
+pub verified def withTheme(th: Theme): PlotPart = PartTheme(th)
 
 // ---- Rendering & Export (Scene IR + SVG + PNG) ----
 
-pub def toScene(p: Plot, width: Int, height: Int): PlotScene =
+pub verified def toScene(p: Plot, width: Int, height: Int): PlotScene =
     renderPlot(p, intToFloat(width), intToFloat(height))
 
-pub def toSvg(p: Plot, width: Int, height: Int): String =
+pub verified def toSvg(p: Plot, width: Int, height: Int): String =
     sceneToSvg(toScene(p, width, height))
 
 pub def saveSvg(p: Plot, width: Int, height: Int, path: String): Result Void String =

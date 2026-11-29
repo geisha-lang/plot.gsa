@@ -17,7 +17,7 @@ use plot.table.{
     epochFromYmd, epochFromYmdHms, ymdHmsFromEpoch,
     nanVal, isNan, isInf, isFinite
 }
-use plot.color.{hex}
+use plot.color.{Color, hex, rgb, rgba, lerpColor}
 use plot.scale.{
     TransLinear, TransLog10, TransSymlog, TransSqrt, TransReverse,
     FmtPercent, FmtCurrency, FmtCompact, FmtSci,
@@ -25,7 +25,7 @@ use plot.scale.{
     fmtTick, formatTickValue, estimateTextWidth
 }
 use plot.stat.{
-    sortFloats, computeHistogramBounds, computeBoxplot,
+    sortFloats, sortedQuantile, computeHistogramBounds, computeBoxplot,
     computeOls, computeOlsCurve, computeLoessCurve, computeRollingCurve,
     computeKde, computeEcdf, normInvCdf, computeQq,
     MkHistBin, MkDensityPt, MkSmoothPt, MkEcdfPt
@@ -220,13 +220,80 @@ def runUnitTests(): Result Void String = {
     assertTrue("PlotSource List (Float, Float)", strStartsWith(svgSrc2, "<svg"))?;
     assertTrue("PlotSource List (String, Float)", strStartsWith(svgSrc3, "<svg"))?;
 
-    // 6f. Edge cases: empty table, single row, constant column, ±Inf values
+    // 6f. Edge cases: empty table, single row, constant column, ±Inf values, all-NaN, 0x0 canvas, empty facets
     let svgEmpty = toSvg(ggplot(emptyTable(), aes([x("x"), y("y")])) + geomPoint([]), 320, 240);
+    let svgEmptyStats = toSvg(
+        ggplot(emptyTable(), aes([x("x"), y("y")]))
+            + geomHist([bins(0)])
+            + geomBoxplot([])
+            + geomSmooth([smoothLoess(0.5)])
+            + facetWrap("cat", 2),
+        320, 240
+    );
+    let svgEmptyGrid = toSvg(
+        ggplot(emptyTable(), aes([x("x"), y("y")])) + geomBar([]) + facetGrid("r", "c"),
+        320, 240
+    );
     let svgOne = toSvg(ggplot(xyTable([5.0], [5.0]), aes([x("x"), y("y")])) + geomPoint([]), 320, 240);
+    let svgConst = toSvg(
+        ggplot(xyTable([3.0, 3.0, 3.0, 3.0], [7.0, 7.0, 7.0, 7.0]), aes([x("x"), y("y")]))
+            + geomLine([])
+            + geomPoint([])
+            + geomSmooth([smoothLoess(0.6), se(true)]),
+        320, 240
+    );
+    let svgAllNan = toSvg(
+        ggplot(xyTable([nanVal(), nanVal(), nanVal()], [nanVal(), inf, ninf]), aes([x("x"), y("y")]))
+            + geomLine([])
+            + geomSmooth([]),
+        320, 240
+    );
     let svgInf = toSvg(ggplot(xyTable([0.0, 1.0, 2.0, 3.0], [1.0, inf, ninf, 4.0]), aes([x("x"), y("y")])) + geomPoint([]), 320, 240);
+    let svgZero0 = toSvg(ggplot(xyTable([0.0, 1.0], [1.0, 2.0]), aes([x("x"), y("y")])) + geomLine([]), 0, 0);
+    let svgZeroW = toSvg(ggplot(xyTable([0.0, 1.0], [1.0, 2.0]), aes([x("x"), y("y")])) + geomLine([]), 0, 300);
+    let svgZeroH = toSvg(ggplot(xyTable([0.0, 1.0], [1.0, 2.0]), aes([x("x"), y("y")])) + geomLine([]), 400, 0);
     assertTrue("empty table safe", strStartsWith(svgEmpty, "<svg") && countSubstr(svgEmpty, "NaN") == 0)?;
+    assertTrue("empty stats & facetWrap safe", strStartsWith(svgEmptyStats, "<svg"))?;
+    assertTrue("empty facetGrid safe", strStartsWith(svgEmptyGrid, "<svg"))?;
     assertTrue("single point safe", strStartsWith(svgOne, "<svg") && countSubstr(svgOne, "NaN") == 0)?;
+    assertTrue("constant values safe", strStartsWith(svgConst, "<svg") && countSubstr(svgConst, "NaN") == 0)?;
+    assertTrue("all-NaN/Inf safe", strStartsWith(svgAllNan, "<svg"))?;
     assertTrue("inf values safe", strStartsWith(svgInf, "<svg") && countSubstr(svgInf, "NaN") == 0)?;
+    assertTrue("0x0 canvas safe", strStartsWith(svgZero0, "<svg"))?;
+    assertTrue("0x300 canvas safe", strStartsWith(svgZeroW, "<svg"))?;
+    assertTrue("400x0 canvas safe", strStartsWith(svgZeroH, "<svg"))?;
+
+    // 6f2. Contract & bounds-clamping regression tests
+    let cClamp = rgba(-20, 300, 128, 1.75);
+    assertTrue("rgba clamp", cClamp.r == 0 && cClamp.g == 255 && cClamp.b == 128 && cClamp.a == 1.0)?;
+    let cShort = hex("#");
+    assertTrue("short hex fallback", cShort.r >= 0 && cShort.r <= 255 && cShort.g >= 0 && cShort.g <= 255 && cShort.b >= 0 && cShort.b <= 255)?;
+    let cLerp = lerpColor(rgb(0, 0, 0), rgb(255, 255, 255), nanVal());
+    assertTrue("lerpColor NaN t", cLerp.r >= 0 && cLerp.r <= 255)?;
+
+    let nanArr = arrayNew(4, nanVal());
+    arraySet(nanArr, 1, inf);
+    arraySet(nanArr, 2, ninf);
+    assertTrue("all-NaN boxplot invalid", !computeBoxplot(nanArr, 4).valid)?;
+    assertTrue("all-NaN kde empty", vecLen(computeKde(nanArr, 4, 16, 1.0)) == 0)?;
+    assertTrue("all-NaN ecdf empty", vecLen(computeEcdf(nanArr, 4)) == 0)?;
+    assertTrue("all-NaN qq empty", vecLen(computeQq(nanArr, 4)) == 0)?;
+    assertTrue("all-NaN hist empty", vecLen(computeHistogramBounds(nanArr, 4, 0, false, None, None)) == 0)?;
+    assertTrue("const hist safe", vecLen(computeHistogramBounds(arrayNew(5, 42.0), 5, -3, true, None, None)) == 1)?;
+    assertTrue("const ols invalid", !computeOls(arrayNew(4, 1.0), arrayNew(4, 2.0), 4).valid)?;
+    assertTrue("over-length clamped ols", !computeOls(arrayNew(2, 1.0), arrayNew(2, 2.0), 99).valid)?;
+    assertTrue("const loess empty", vecLen(computeLoessCurve(arrayNew(5, 3.0), arrayNew(5, 1.0), 5, 0.5, 8)) == 0)?;
+    assertTrue("all-NaN rolling empty", vecLen(computeRollingCurve(nanArr, nanArr, 4, 0)) == 0)?;
+    let tsConst = niceTicks(5.0, 5.0, 0);
+    assertTrue("niceTicks degenerate", tsConst.step > 0.0 && tsConst.lo < tsConst.hi)?;
+    let tsTiny = niceTicks(0.0, 5.0e-324, 6);
+    assertTrue("niceTicks subnormal step == 1.0", abs(tsTiny.step - 1.0) < 1.0e-12)?;
+    let qArr = arrayNew(2, 0.0);
+    arraySet(qArr, 0, 0.0);
+    arraySet(qArr, 1, 8.0);
+    assertTrue("sortedQuantile m=3 len=2 q=0.25 == 4.0", abs(sortedQuantile(qArr, 3, 0.25) - 4.0) < 1.0e-9)?;
+    assertTrue("sortedQuantile empty safe", isNan(sortedQuantile(arrayNew(0, 0.0), 3, 0.5)))?;
+    assertTrue("utf8 multibyte width", estimateTextWidth("A😀中", 12.0, true) > 0.0)?;
 
     // 6g. Large dataset stress test (5,000 points, iterative Vec polyline, no stack overflow)
     let bigN = 5000;

@@ -64,13 +64,13 @@ data PadOverride {
     },
 }
 
-def noPadOverride(): PadOverride = MkPadOverride {
+verified def noPadOverride(): PadOverride = MkPadOverride {
     minLeft: 0.0, minRight: 0.0, minTop: 0.0, minBottom: 0.0, suppressLegend: false,
 }
 
-def maxF(a: Float, b: Float): Float = if (a > b) a else b
+verified def maxF(a: Float, b: Float): Float = if (a > b) a else b
 
-def maxTickWidthCont(ticks: List Float, trans: ScaleTransform, fmt: TickFormat, fontSize: Float, acc: Float): Float =
+verified def maxTickWidthCont(ticks: List Float, trans: ScaleTransform, fmt: TickFormat, fontSize: Float, acc: Float): Float =
     match ticks {
         Nil -> acc,
         Cons(t, rest) -> {
@@ -80,7 +80,7 @@ def maxTickWidthCont(ticks: List Float, trans: ScaleTransform, fmt: TickFormat, 
         },
     }
 
-def maxTickWidthDisc(cats: Vec String, fontSize: Float): Float = {
+verified def maxTickWidthDisc(cats: Vec String, fontSize: Float): Float = {
     let best = cellNew(0.0);
     let n = vecLen(cats);
     let i = cellNew(0);
@@ -92,17 +92,17 @@ def maxTickWidthDisc(cats: Vec String, fontSize: Float): Float = {
     cellGet(best)
 }
 
-def scaleMaxTickWidth(sc: AxisScale, fontSize: Float): Float = match sc {
+verified def scaleMaxTickWidth(sc: AxisScale, fontSize: Float): Float = match sc {
     ScaleCont { lo: _, hi: _, ticks, trans, fmt } -> maxTickWidthCont(ticks, trans, fmt, fontSize, 0.0),
     ScaleDisc { cats } -> maxTickWidthDisc(cats, fontSize),
 }
 
-def scaleTickCount(sc: AxisScale): Int = match sc {
+verified def scaleTickCount(sc: AxisScale): Int = match sc {
     ScaleCont { lo: _, hi: _, ticks, trans: _, fmt: _ } -> listLen(ticks),
     ScaleDisc { cats } -> vecLen(cats),
 }
 
-def hasAnyLegend(guides: GuideBundle, showLegend: Bool, pos: LegendPosition): Bool =
+verified def hasAnyLegend(guides: GuideBundle, showLegend: Bool, pos: LegendPosition): Bool =
     if (!showLegend) false
     else match pos {
         LegendNonePos -> false,
@@ -116,7 +116,7 @@ def hasAnyLegend(guides: GuideBundle, showLegend: Bool, pos: LegendPosition): Bo
         },
     }
 
-def measureColorGuideBox(cg: ColorGuide, fontSize: Float): (Float, Float) = match cg {
+verified def measureColorGuideBox(cg: ColorGuide, fontSize: Float): (Float, Float) = match cg {
     ColorGuideNone -> (0.0, 0.0),
     ColorGuideDiscrete { colName: _, title, items, palette: _ } -> {
         let tw = estimateTextWidth(title, fontSize, true);
@@ -135,7 +135,7 @@ def measureColorGuideBox(cg: ColorGuide, fontSize: Float): (Float, Float) = matc
     },
 }
 
-def measureGuidesSize(guides: GuideBundle, showLegend: Bool, th: Theme): (Float, Float) =
+verified def measureGuidesSize(guides: GuideBundle, showLegend: Bool, th: Theme): (Float, Float) =
     if (!hasAnyLegend(guides, showLegend, th.legendPosition)) (0.0, 0.0)
     else {
         let fs = th.legendTextSize;
@@ -174,7 +174,7 @@ def measureGuidesSize(guides: GuideBundle, showLegend: Bool, th: Theme): (Float,
         }
     }
 
-def resolveAxisTitles(spec: PlotSpec): (String, String) = {
+verified def resolveAxisTitles(spec: PlotSpec): (String, String) = {
     let flip = match spec.coord {
         CoordCartesian { flip: fl, xLim: _, yLim: _, fixedRatio: _ } -> fl,
         _ -> false,
@@ -204,7 +204,7 @@ def resolveAxisTitles(spec: PlotSpec): (String, String) = {
     if (!flip) (xT0, yT0) else (yT0, xT0)
 }
 
-def computeSingleMargins(
+verified def computeSingleMargins(
     spec: PlotSpec, xScale: AxisScale, yScale: AxisScale, secYOpt: Option AxisScale,
     guides: GuideBundle, totalW: Float, suppressLegend: Bool
 ): PanelMargins = {
@@ -292,7 +292,7 @@ def computeSingleMargins(
 
 // ---- Axes, Gridlines & Secondary Y Axis ----
 
-def drawContTicksX(
+verified def drawContTicksX(
     scene: PlotScene, th: Theme, px: Float, py: Float, pw: Float, ph: Float,
     lo: Float, hi: Float, trans: ScaleTransform, fmt: TickFormat,
     ticks: List Float, showLabels: Bool, xAngle: Float, xStride: Int, idx: Int
@@ -316,7 +316,7 @@ def drawContTicksX(
     },
 }
 
-def drawContTicksY(
+verified def drawContTicksY(
     scene: PlotScene, th: Theme, px: Float, py: Float, pw: Float, ph: Float,
     lo: Float, hi: Float, trans: ScaleTransform, fmt: TickFormat,
     ticks: List Float, showLabels: Bool
@@ -338,7 +338,7 @@ def drawContTicksY(
     },
 }
 
-def drawSecTicksY(
+verified def drawSecTicksY(
     scene: PlotScene, th: Theme, px: Float, py: Float, pw: Float, ph: Float,
     lo: Float, hi: Float, trans: ScaleTransform, fmt: TickFormat,
     ticks: List Float, col: Color
@@ -356,7 +356,7 @@ def drawSecTicksY(
     },
 }
 
-def drawPanelAxes(
+verified def drawPanelAxes(
     scene: PlotScene, th: Theme, flip: Bool,
     xScale: AxisScale, yScale: AxisScale, secYOpt: Option AxisScale, secSpec: SecAxisSpec,
     px: Float, py: Float, pw: Float, ph: Float,
@@ -438,7 +438,7 @@ def drawPanelAxes(
 
 // ---- Multi-Guide Legend Rendering ----
 
-def drawColorGuideVert(scene: PlotScene, th: Theme, cg: ColorGuide, lx: Float, ly: Float, availH: Float): Float =
+verified def drawColorGuideVert(scene: PlotScene, th: Theme, cg: ColorGuide, lx: Float, ly: Float, availH: Float): Float =
     match cg {
         ColorGuideNone -> ly,
         ColorGuideDiscrete { colName: _, title, items, palette } -> {
@@ -478,7 +478,7 @@ def drawColorGuideVert(scene: PlotScene, th: Theme, cg: ColorGuide, lx: Float, l
         },
     }
 
-def drawGuidesVertical(scene: PlotScene, th: Theme, guides: GuideBundle, lx: Float, ly0: Float, availH: Float): Void = {
+verified def drawGuidesVertical(scene: PlotScene, th: Theme, guides: GuideBundle, lx: Float, ly0: Float, availH: Float): Void = {
     let y1 = drawColorGuideVert(scene, th, guides.colorGuide, lx, ly0, availH);
     let y2 = if (guides.sameColorFill) y1 else drawColorGuideVert(scene, th, guides.fillGuide, lx, y1, availH);
     let y3 = match guides.sizeGuide {
@@ -532,7 +532,7 @@ def drawGuidesVertical(scene: PlotScene, th: Theme, guides: GuideBundle, lx: Flo
     }
 }
 
-def drawGuidesHorizontal(scene: PlotScene, th: Theme, guides: GuideBundle, lx: Float, ly: Float, availW: Float): Void = {
+verified def drawGuidesHorizontal(scene: PlotScene, th: Theme, guides: GuideBundle, lx: Float, ly: Float, availW: Float): Void = {
     let primary = match guides.colorGuide { ColorGuideNone -> guides.fillGuide, g -> g };
     match primary {
         ColorGuideDiscrete { colName: _, title, items, palette } -> {
@@ -579,7 +579,7 @@ def drawGuidesHorizontal(scene: PlotScene, th: Theme, guides: GuideBundle, lx: F
 
 // ---- CoordFixed Aspect Ratio Adjustment ----
 
-def applyFixedAspect(
+verified def applyFixedAspect(
     coord: CoordSpec, xScale: AxisScale, yScale: AxisScale,
     px: Float, py: Float, pw: Float, ph: Float
 ): (Float, Float, Float, Float) = match coord {
@@ -610,7 +610,7 @@ def applyFixedAspect(
 
 // ---- Render a Single Plot into Sub-Box (ox, oy, w, h) ----
 
-def renderSinglePlot(
+verified def renderSinglePlot(
     scene: PlotScene, spec: PlotSpec, ox: Float, oy: Float, w: Float, h: Float, padOv: PadOverride
 ): Void = {
     let th = spec.theme;
@@ -669,8 +669,10 @@ def renderSinglePlot(
                     Some(arr) -> distinctStrings(arr, spec.frame.numRows),
                     None -> { let v = vecNew(); vecPush(v, "all"); v },
                 };
-                let nPanels = vecLen(fVals);
-                let ncols = if (reqCols > 0) (if (reqCols > nPanels) nPanels else reqCols) else if (nPanels <= 3) nPanels else 2;
+                let nPanels0 = vecLen(fVals);
+                let nPanels = if (nPanels0 < 0) 0 else nPanels0;
+                let ncols0 = if (reqCols > 0) (if (reqCols > nPanels) nPanels else reqCols) else if (nPanels <= 3) nPanels else 2;
+                let ncols = if (ncols0 < 1) 1 else ncols0;
                 let nrows = (nPanels + ncols - 1) / ncols;
                 let gapX = th.panelSpacingX;
                 let gapY = th.panelSpacingY;
@@ -824,14 +826,19 @@ def renderSinglePlot(
 
 // ---- Patchwork Helpers: Weights, Alignment & Collected Guides ----
 
-def firstThemeOf(p: Plot): Theme = match p {
+verified def countPlotList(ps: List Plot): Int = match ps {
+    Nil -> 0,
+    Cons(_, rest) -> 1 + countPlotList(rest),
+}
+
+verified def firstThemeOf(p: Plot): Theme = match p {
     SinglePlot(spec) -> spec.theme,
     HStack { plots: Cons(h, _), weights: _, collectGuides: _, title: _, subtitle: _, caption: _ } -> firstThemeOf(h),
     VStack { plots: Cons(h, _), weights: _, collectGuides: _, title: _, subtitle: _, caption: _ } -> firstThemeOf(h),
     _ -> themeMinimal(),
 }
 
-def firstGuidesOfList(ps: List Plot): Option (GuideBundle, Theme) = match ps {
+verified def firstGuidesOfList(ps: List Plot): Option (GuideBundle, Theme) = match ps {
     Nil -> None,
     Cons(p, rest) -> match firstGuidesOf(p) {
         Some(r) -> Some(r),
@@ -839,7 +846,7 @@ def firstGuidesOfList(ps: List Plot): Option (GuideBundle, Theme) = match ps {
     },
 }
 
-def firstGuidesOf(p: Plot): Option (GuideBundle, Theme) = match p {
+verified def firstGuidesOf(p: Plot): Option (GuideBundle, Theme) = match p {
     SinglePlot(spec) -> {
         let g = buildGuides(spec);
         if (hasAnyLegend(g, spec.showLegend, spec.theme.legendPosition)) Some((g, spec.theme)) else None
@@ -848,14 +855,14 @@ def firstGuidesOf(p: Plot): Option (GuideBundle, Theme) = match p {
     VStack { plots, weights: _, collectGuides: _, title: _, subtitle: _, caption: _ } -> firstGuidesOfList(plots),
 }
 
-def weightSum(ws: List Float, n: Int, idx: Int): Float =
+verified def weightSum(ws: List Float, n: Int, idx: Int): Float =
     if (idx >= n) 0.0
     else {
         let w = match listNth(ws, idx) { Some(v) -> if (v > 0.0) v else 1.0, None -> 1.0 };
         w + weightSum(ws, n, idx + 1)
     }
 
-def getWeightFrac(weightsOpt: Option (List Float), n: Int, idx: Int): Float =
+verified def getWeightFrac(weightsOpt: Option (List Float), n: Int, idx: Int): Float =
     if (n <= 0) 1.0
     else match weightsOpt {
         None -> 1.0 / intToFloat(n),
@@ -867,7 +874,7 @@ def getWeightFrac(weightsOpt: Option (List Float), n: Int, idx: Int): Float =
     }
 
 // Compute max left/right margins across vertically stacked SinglePlots so their panel edges align!
-def scanVAlignPads(ps: List Plot, w: Float, suppressLeg: Bool, accL: Float, accR: Float): (Float, Float) =
+verified def scanVAlignPads(ps: List Plot, w: Float, suppressLeg: Bool, accL: Float, accR: Float): (Float, Float) =
     match ps {
         Nil -> (accL, accR),
         Cons(p, rest) -> match p {
@@ -885,7 +892,7 @@ def scanVAlignPads(ps: List Plot, w: Float, suppressLeg: Bool, accL: Float, accR
     }
 
 // Compute max top/bottom margins across horizontally adjacent SinglePlots so their panel tops/bottoms align!
-def scanHAlignPads(ps: List Plot, cellW: Float, suppressLeg: Bool, accT: Float, accB: Float): (Float, Float) =
+verified def scanHAlignPads(ps: List Plot, cellW: Float, suppressLeg: Bool, accT: Float, accB: Float): (Float, Float) =
     match ps {
         Nil -> (accT, accB),
         Cons(p, rest) -> match p {
@@ -902,7 +909,7 @@ def scanHAlignPads(ps: List Plot, cellW: Float, suppressLeg: Bool, accT: Float, 
         },
     }
 
-def renderHStackRec(
+verified def renderHStackRec(
     scene: PlotScene, ps: List Plot, weightsOpt: Option (List Float),
     ox: Float, oy: Float, totalW: Float, h: Float, n: Int, idx: Int, curX: Float, padOv: PadOverride
 ): Void = match ps {
@@ -914,7 +921,7 @@ def renderHStackRec(
     },
 }
 
-def renderVStackRec(
+verified def renderVStackRec(
     scene: PlotScene, ps: List Plot, weightsOpt: Option (List Float),
     ox: Float, oy: Float, w: Float, totalH: Float, n: Int, idx: Int, curY: Float, padOv: PadOverride
 ): Void = match ps {
@@ -926,7 +933,7 @@ def renderVStackRec(
     },
 }
 
-def renderPlotInto(scene: PlotScene, p: Plot, ox: Float, oy: Float, w: Float, h: Float, padOv: PadOverride): Void =
+verified def renderPlotInto(scene: PlotScene, p: Plot, ox: Float, oy: Float, w: Float, h: Float, padOv: PadOverride): Void =
     match p {
         SinglePlot(spec) -> renderSinglePlot(scene, spec, ox, oy, w, h, padOv),
         HStack { plots, weights, collectGuides, title, subtitle, caption } -> {
@@ -950,7 +957,7 @@ def renderPlotInto(scene: PlotScene, p: Plot, ox: Float, oy: Float, w: Float, h:
                 Some(st) -> sceneText(scene, ox + 20.0, oy + (if (hasT) 18.0 + th.titleSize + 6.0 else 16.0), st, th.subtitleSize, false, th.subtitleColor, AnchorStart, 0.0),
                 None -> (),
             };
-            let n = listLen(plots);
+            let n = countPlotList(plots);
             let innerW = maxF(40.0, w - guideW);
             let innerH = maxF(40.0, h - headerH - footerH);
             let supLeg = padOv.suppressLegend || collectGuides;
@@ -990,7 +997,7 @@ def renderPlotInto(scene: PlotScene, p: Plot, ox: Float, oy: Float, w: Float, h:
                 Some(st) -> sceneText(scene, ox + 20.0, oy + (if (hasT) 18.0 + th.titleSize + 6.0 else 16.0), st, th.subtitleSize, false, th.subtitleColor, AnchorStart, 0.0),
                 None -> (),
             };
-            let n = listLen(plots);
+            let n = countPlotList(plots);
             let innerW = maxF(40.0, w - guideW);
             let innerH = maxF(40.0, h - headerH - footerH);
             let supLeg = padOv.suppressLegend || collectGuides;
@@ -1011,7 +1018,7 @@ def renderPlotInto(scene: PlotScene, p: Plot, ox: Float, oy: Float, w: Float, h:
         },
     }
 
-pub def renderPlot(p: Plot, width: Float, height: Float): PlotScene = {
+pub verified def renderPlot(p: Plot, width: Float, height: Float): PlotScene = {
     let scene = sceneNew(width, height);
     renderPlotInto(scene, p, 0.0, 0.0, width, height, noPadOverride());
     scene
