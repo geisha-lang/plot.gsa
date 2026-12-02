@@ -12,42 +12,95 @@ use plot.scene.{
     CmdRect, CmdCircle, CmdLine, CmdPolyline, CmdPolygon, CmdText, CmdClipPush, CmdClipPop
 }
 
-extern "gs_plot_png_begin" def c_png_begin(w: Int, h: Int, scale: Float): Int64
-extern "gs_plot_png_rect" def c_png_rect(
+extern "gs_plot_png_begin" def c_raw_png_begin(w: Int32, h: Int32, scale: Float): Int64
+extern "gs_plot_png_rect" def c_raw_png_rect(
     ctx: Int64, x: Float, y: Float, w: Float, h: Float, rx: Float,
-    fr: Int, fg: Int, fb: Int, fa: Float,
-    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
+    fr: Int32, fg: Int32, fb: Int32, fa: Float,
+    sr: Int32, sg: Int32, sb: Int32, sa: Float, sw: Float
 ): Void
-extern "gs_plot_png_circle" def c_png_circle(
+extern "gs_plot_png_circle" def c_raw_png_circle(
     ctx: Int64, cx: Float, cy: Float, r: Float,
-    fr: Int, fg: Int, fb: Int, fa: Float,
-    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
+    fr: Int32, fg: Int32, fb: Int32, fa: Float,
+    sr: Int32, sg: Int32, sb: Int32, sa: Float, sw: Float
 ): Void
-extern "gs_plot_png_line" def c_png_line(
+extern "gs_plot_png_line" def c_raw_png_line(
     ctx: Int64, x1: Float, y1: Float, x2: Float, y2: Float,
-    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float, lineStyle: Int
+    sr: Int32, sg: Int32, sb: Int32, sa: Float, sw: Float, lineStyle: Int32
 ): Void
 extern "gs_plot_png_path_begin" def c_png_path_begin(ctx: Int64): Void
 extern "gs_plot_png_path_move" def c_png_path_move(ctx: Int64, x: Float, y: Float): Void
 extern "gs_plot_png_path_line" def c_png_path_line(ctx: Int64, x: Float, y: Float): Void
-extern "gs_plot_png_path_stroke" def c_png_path_stroke(
-    ctx: Int64, sr: Int, sg: Int, sb: Int, sa: Float, sw: Float, lineStyle: Int
+extern "gs_plot_png_path_stroke" def c_raw_png_path_stroke(
+    ctx: Int64, sr: Int32, sg: Int32, sb: Int32, sa: Float, sw: Float, lineStyle: Int32
 ): Void
-extern "gs_plot_png_path_fill_stroke" def c_png_path_fill_stroke(
+extern "gs_plot_png_path_fill_stroke" def c_raw_png_path_fill_stroke(
+    ctx: Int64,
+    fr: Int32, fg: Int32, fb: Int32, fa: Float,
+    sr: Int32, sg: Int32, sb: Int32, sa: Float, sw: Float
+): Void
+extern "gs_plot_png_text" def c_raw_png_text(
+    ctx: Int64, x: Float, y: Float, text: String,
+    size: Float, bold: Int32,
+    r: Int32, g: Int32, b: Int32, a: Float,
+    anchor: Int32, rotateDeg: Float
+): Void
+extern "gs_plot_png_clip_push" def c_png_clip_push(ctx: Int64, x: Float, y: Float, w: Float, h: Float): Void
+extern "gs_plot_png_clip_pop" def c_png_clip_pop(ctx: Int64): Void
+extern "gs_plot_png_save" def c_raw_png_save(ctx: Int64, path: String): Int32
+extern "gs_plot_png_free" def c_png_free(ctx: Int64): Void
+
+def c_png_begin(w: Int, h: Int, scale: Float): Int64 = c_raw_png_begin(intToI32(w), intToI32(h), scale)
+def c_png_rect(
+    ctx: Int64, x: Float, y: Float, w: Float, h: Float, rx: Float,
+    fr: Int, fg: Int, fb: Int, fa: Float,
+    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
+): Void = c_raw_png_rect(
+    ctx, x, y, w, h, rx,
+    intToI32(fr), intToI32(fg), intToI32(fb), fa,
+    intToI32(sr), intToI32(sg), intToI32(sb), sa, sw
+)
+def c_png_circle(
+    ctx: Int64, cx: Float, cy: Float, r: Float,
+    fr: Int, fg: Int, fb: Int, fa: Float,
+    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
+): Void = c_raw_png_circle(
+    ctx, cx, cy, r,
+    intToI32(fr), intToI32(fg), intToI32(fb), fa,
+    intToI32(sr), intToI32(sg), intToI32(sb), sa, sw
+)
+def c_png_line(
+    ctx: Int64, x1: Float, y1: Float, x2: Float, y2: Float,
+    sr: Int, sg: Int, sb: Int, sa: Float, sw: Float, lineStyle: Int
+): Void = c_raw_png_line(
+    ctx, x1, y1, x2, y2,
+    intToI32(sr), intToI32(sg), intToI32(sb), sa, sw, intToI32(lineStyle)
+)
+def c_png_path_stroke(
+    ctx: Int64, sr: Int, sg: Int, sb: Int, sa: Float, sw: Float, lineStyle: Int
+): Void = c_raw_png_path_stroke(
+    ctx, intToI32(sr), intToI32(sg), intToI32(sb), sa, sw, intToI32(lineStyle)
+)
+def c_png_path_fill_stroke(
     ctx: Int64,
     fr: Int, fg: Int, fb: Int, fa: Float,
     sr: Int, sg: Int, sb: Int, sa: Float, sw: Float
-): Void
-extern "gs_plot_png_text" def c_png_text(
+): Void = c_raw_png_path_fill_stroke(
+    ctx,
+    intToI32(fr), intToI32(fg), intToI32(fb), fa,
+    intToI32(sr), intToI32(sg), intToI32(sb), sa, sw
+)
+def c_png_text(
     ctx: Int64, x: Float, y: Float, text: String,
     size: Float, bold: Int,
     r: Int, g: Int, b: Int, a: Float,
     anchor: Int, rotateDeg: Float
-): Void
-extern "gs_plot_png_clip_push" def c_png_clip_push(ctx: Int64, x: Float, y: Float, w: Float, h: Float): Void
-extern "gs_plot_png_clip_pop" def c_png_clip_pop(ctx: Int64): Void
-extern "gs_plot_png_save" def c_png_save(ctx: Int64, path: String): Int
-extern "gs_plot_png_free" def c_png_free(ctx: Int64): Void
+): Void = c_raw_png_text(
+    ctx, x, y, text,
+    size, intToI32(bold),
+    intToI32(r), intToI32(g), intToI32(b), a,
+    intToI32(anchor), rotateDeg
+)
+def c_png_save(ctx: Int64, path: String): Int = i32ToInt(c_raw_png_save(ctx, path))
 
 def feedPathVec(ctx: Int64, pts: Vec Point2): Void = {
     let n = vecLen(pts);
