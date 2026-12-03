@@ -1,4 +1,4 @@
-// Unified Public Entry Point (`plot.plot`) — Full Grammar of Graphics + Patchwork for Geisha.
+// Unified Public Entry Point (`plot.plot`) — Full Grammar of Graphics + Patchwork for Sidra.
 //
 // Zero external package dependencies (`plot.table` + `plot.svg` work on native, wasm32, and iOS;
 // `savePng` uses CoreGraphics/CoreText on macOS and pure-C99 AA rasterizer on Linux).

@@ -1,17 +1,17 @@
 // Zero-dependency columnar table, calendar math & `PlotSource` concept (`plot.table`).
-// Pure Geisha — works identically on native, wasm32, and iOS without DuckDB or C deps.
+// Pure Sidra — works identically on native, wasm32, and iOS without DuckDB or C deps.
 
 use std.option.{Option, Some, None}
 use std.list.{listLen}
 use std.str.{intToStr, i64ToStr, boolToStr}
 use std.math.{floor, abs}
 
-// ---- NaN / Inf / Finiteness Helpers (Geisha IEEE-754 ordered-eq safe) ----
+// ---- NaN / Inf / Finiteness Helpers (Sidra IEEE-754 ordered-eq safe) ----
 
 /// Return an IEEE-754 quiet NaN.
 pub verified def nanVal(): Float = 0.0 / 0.0
 
-/// Return true if `x` is NaN (safe under Geisha's ordered `fcmp oeq`).
+/// Return true if `x` is NaN (safe under Sidra's ordered `fcmp oeq`).
 pub verified def isNan(x: Float): Bool = !(x == x)
 
 /// Return true if `x` is `+Inf` or `-Inf`.
@@ -36,7 +36,7 @@ pub data PlotCol {
     ColTime(String, MutArray Float),
 }
 
-/// Lightweight zero-dependency columnar table for `plot.gsa`.
+/// Lightweight zero-dependency columnar table for `plot.sdr`.
 pub data PlotTable {
     MkPlotTable {
         numRows: Int,
@@ -238,7 +238,7 @@ pub verified def seriesTable(ys: MutArray Float): PlotTable
 pub verified def catValTable(cats: List String, vals: List Float): PlotTable =
     tableFromCols([colStrList("category", cats), colFloatList("value", vals)])
 
-// ---- Pure-Geisha Calendar Math (Howard Hinnant's Civil Calendar) ----
+// ---- Pure-Sidra Calendar Math (Howard Hinnant's Civil Calendar) ----
 
 /// Convert UTC calendar date `(year, month 1..12, day 1..31)` to Unix epoch seconds.
 pub verified def epochFromYmd(year: Int, month: Int, day: Int): Float = {

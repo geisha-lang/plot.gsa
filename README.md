@@ -1,11 +1,11 @@
-# plot.gsa
+# plot.sdr
 
-Zero-dependency Grammar of Graphics (`ggplot2` + `patchwork`) visualization library for Geisha, with **Pure-Geisha SVG** (native / `wasm32` / iOS) and **Cross-Platform PNG** (macOS CoreGraphics/CoreText 2x Retina + Linux pure-C99 AA software rasterizer) backends.
+Zero-dependency Grammar of Graphics (`ggplot2` + `patchwork`) visualization library for Sidra, with **Pure-Sidra SVG** (native / `wasm32` / iOS) and **Cross-Platform PNG** (macOS CoreGraphics/CoreText 2x Retina + Linux pure-C99 AA software rasterizer) backends.
 
 ## Dual DSL Styles (Shared AST)
 
 ### Style A — R `ggplot2` `+` & `patchwork` `|` / `/`
-```geisha
+```sidra
 use plot.plot.{
     ggplot, aes, x, y, color,
     geomLine, geomSmooth, geomHline,
@@ -24,7 +24,7 @@ let p = ggplot(tbl, aes([x("date"), y("nav"), color("asset")]))
 
 let dashboard = vstackHeights([hstackWidths([pBox, pHeat], [1.1, 1.0]), pHist], [1.15, 0.95])
     + collectGuides()
-    + plotAnnotation("Research Dashboard", "", "plot.gsa v0.1")
+    + plotAnnotation("Research Dashboard", "", "plot.sdr v0.1")
     + themeDark();
 
 saveSvg(dashboard, 1080, 760, "dashboard.svg")?;
@@ -32,7 +32,7 @@ savePng(dashboard, 1080, 760, "dashboard.png")?;
 ```
 
 ### Style B — Declarative List
-```geisha
+```sidra
 let p = plot(tbl, [
     aes([x("f1"), y("f2"), fill("corr"), label("lbl")]),
     geomTile([]),
@@ -45,7 +45,7 @@ let p = plot(tbl, [
 
 ## Features (v0.1)
 
-- **Zero External Package Dependencies**: Pure-Geisha `PlotTable` / `PlotCol` (`ColFloat`, `ColInt`, `ColStr`, `ColBool`, `ColTime`) + open `concept PlotSource` with built-in instances for `PlotTable`, `MutArray Float`, `List Float`, `(MutArray Float, MutArray Float)`, `List (Float, Float)`, and `List (String, Float)`. Works on `native`, `wasm32`, and `ios`.
+- **Zero External Package Dependencies**: Pure-Sidra `PlotTable` / `PlotCol` (`ColFloat`, `ColInt`, `ColStr`, `ColBool`, `ColTime`) + open `concept PlotSource` with built-in instances for `PlotTable`, `MutArray Float`, `List Float`, `(MutArray Float, MutArray Float)`, `List (Float, Float)`, and `List (String, Float)`. Works on `native`, `wasm32`, and `ios`.
 - **31 Geoms & Annotations**:
   - Core: `geomPoint`, `geomLine` (sorted by x, breaks on `NaN`/`Inf`), `geomPath` (row-order), `geomStep`, `geomArea`, `geomRibbon` (grouped + breaks on `NaN`), `geomCol`, `geomBar` (true `StatCount`), `geomHist` (grouped count/density)
   - Distributions & Diagnostics: `geomBoxplot` (grouped/dodged), `geomViolin` (trimmed KDE + IQR/median), `geomDensity` (Silverman Gaussian KDE), `geomEcdf`, `geomRug`, `geomQq` (Normal Q-Q + reference line)
@@ -56,15 +56,15 @@ let p = plot(tbl, [
 - **Scales & Secondary Axis**: `Linear`, `Log10`, `Symlog`, `Sqrt`, `Reverse`, automatic UTC calendar `Time` scale, custom breaks & tick formats (`FmtAuto`, `FmtFixed`, `FmtPercent`, `FmtCurrency`, `FmtSci`, `FmtCompact`, `FmtUnit`, date/time formats), plus dual Y axis (`secYAxisLinear`, `secYAxisAuto`, `onSecY`)
 - **Coords & Facets**: `coordFlip`, `coordFixed`, `coordCartesian` (viewport zoom without clipping stats), `coordPolar` / `coordPie` / `coordDonut`, `facetWrap` (Fixed / FreeX / FreeY / Free), `facetGrid(rowCol, colCol)`
 - **Patchwork & Themes**: `|`, `/`, `hstackWidths`, `vstackHeights`, automatic panel edge alignment, `collectGuides`, `plotAnnotation`, 6 themes (`Minimal`, `Gray`, `Bw`, `Dark`, `Classic`, `Void`), and composable `themeOpts` overrides (`legendBottom`/`Top`/`Left`/`Right`, `axisTextXAngle`, grid toggles, spacing)
-- **Backends**: Pure-Geisha SVG (`toSvg`, `saveSvg`) + macOS CoreGraphics/CoreText 2x Retina PNG + Linux zero-dependency pure-C99 AA software PNG (`savePng`, `savePngScale`)
+- **Backends**: Pure-Sidra SVG (`toSvg`, `saveSvg`) + macOS CoreGraphics/CoreText 2x Retina PNG + Linux zero-dependency pure-C99 AA software PNG (`savePng`, `savePngScale`)
 
-## Zero-Copy `tabular.gsa` Bridge
+## Zero-Copy `tabular.sdr` Bridge
 
-Because `plot.gsa` has zero external dependencies, you can wrap a `tabular.frame.DataFrame` in 6 lines with zero array copies by passing its `MutArray` buffers directly into `colFloat` / `colInt` / `colStr` / `colBool` / `tableFromCols`.
+Because `plot.sdr` has zero external dependencies, you can wrap a `tabular.frame.DataFrame` in 6 lines with zero array copies by passing its `MutArray` buffers directly into `colFloat` / `colInt` / `colStr` / `colBool` / `tableFromCols`.
 
 ## Build & Test
 
 ```sh
-MACOSX_DEPLOYMENT_TARGET=14.0 geisha check
-MACOSX_DEPLOYMENT_TARGET=14.0 geisha test
+MACOSX_DEPLOYMENT_TARGET=14.0 sidra check
+MACOSX_DEPLOYMENT_TARGET=14.0 sidra test
 ```

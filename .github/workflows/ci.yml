@@ -44,39 +44,39 @@ jobs:
           command -v xz >/dev/null 2>&1 || brew install xz
           command -v z3 >/dev/null 2>&1 || brew install z3
 
-      - name: Resolve Geisha compiler commit
-        id: geisha-rev
+      - name: Resolve Sidra compiler commit
+        id: sidra-rev
         run: |
-          SHA="$(git ls-remote https://github.com/geisha-lang/geisha.gsa.git refs/heads/main | awk '{print $1}')"
+          SHA="$(git ls-remote https://github.com/sidra-lang/sidra.sdr.git refs/heads/main | awk '{print $1}')"
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Geisha toolchain
-        id: cache-geisha
+      - name: Cache Sidra toolchain
+        id: cache-sidra
         uses: actions/cache@v4
         with:
-          path: ~/.geisha
-          key: geisha-plot-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.geisha-rev.outputs.sha }}
+          path: ~/.sidra
+          key: sidra-plot-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.sidra-rev.outputs.sha }}
 
-      - name: Build Geisha toolchain (on cache miss)
-        if: steps.cache-geisha.outputs.cache-hit != 'true'
+      - name: Build Sidra toolchain (on cache miss)
+        if: steps.cache-sidra.outputs.cache-hit != 'true'
         run: |
           if [ -d /opt/homebrew/opt/llvm/bin ]; then
             export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
           fi
           SRC="$(mktemp -d)"
           git init "$SRC"
-          git -C "$SRC" fetch --depth 1 https://github.com/geisha-lang/geisha.gsa.git "${{ steps.geisha-rev.outputs.sha }}"
+          git -C "$SRC" fetch --depth 1 https://github.com/sidra-lang/sidra.sdr.git "${{ steps.sidra-rev.outputs.sha }}"
           git -C "$SRC" checkout --detach FETCH_HEAD
           make -C "$SRC" runtime wasm-runtime stage1 stage2
-          mkdir -p "$HOME/.geisha/bin" "$HOME/.geisha/lib"
-          cp "$SRC/build/geisha2" "$HOME/.geisha/bin/geisha"
-          cp "$SRC/build/libgeisha_runtime.a" "$HOME/.geisha/lib/libgeisha_runtime.a"
-          cp "$SRC/build/wasm_rt.o" "$HOME/.geisha/lib/wasm_rt.o"
+          mkdir -p "$HOME/.sidra/bin" "$HOME/.sidra/lib"
+          cp "$SRC/build/sidra2" "$HOME/.sidra/bin/sidra"
+          cp "$SRC/build/libsidra_runtime.a" "$HOME/.sidra/lib/libsidra_runtime.a"
+          cp "$SRC/build/wasm_rt.o" "$HOME/.sidra/lib/wasm_rt.o"
           rm -rf "$SRC"
 
-      - name: Add Geisha & LLVM to PATH
+      - name: Add Sidra & LLVM to PATH
         run: |
-          echo "$HOME/.geisha/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
           if [ -d /opt/homebrew/opt/llvm/bin ]; then
             echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
           fi
@@ -90,15 +90,15 @@ jobs:
         run: |
           clang -std=c99 -O2 -Wall -Wextra -Werror -c native/plot_png_software.c -o /tmp/plot_png_sw.o
           rm -f /tmp/plot_png_sw.o
-          geisha check
-          geisha verify
-          geisha verify --pkg plot=src --src-root src tests/spec.gsa
+          sidra check
+          sidra verify
+          sidra verify --pkg plot=src --src-root src tests/spec.sdr
           for mod in table color scene scale stat theme ast render_scale render_geom render svg png plot; do
-            geisha doc "plot.${mod}" >/dev/null
+            sidra doc "plot.${mod}" >/dev/null
           done
-          geisha test
-          geisha test --release
-          cat > /tmp/plot_wasm_smoke.gsa << 'EOF'
+          sidra test
+          sidra test --release
+          cat > /tmp/plot_wasm_smoke.sdr << 'EOF'
           use plot.plot.{ggplot, aes, x, y, geomLine, toSvg, xyTable}
           pub extern "render_demo" def render_demo(): Int = {
               let p = ggplot(xyTable([0.0, 1.0, 2.0], [1.0, 3.0, 2.0]), aes([x("x"), y("y")])) + geomLine([]);
@@ -106,6 +106,6 @@ jobs:
           }
           def main(): Void = ()
           EOF
-          geisha build --target wasm32 /tmp/plot_wasm_smoke.gsa -o /tmp/plot_wasm_smoke.wasm
+          sidra build --target wasm32 /tmp/plot_wasm_smoke.sdr -o /tmp/plot_wasm_smoke.wasm
           test -s /tmp/plot_wasm_smoke.wasm
-          rm -f /tmp/plot_wasm_smoke.gsa /tmp/plot_wasm_smoke.wasm
+          rm -f /tmp/plot_wasm_smoke.sdr /tmp/plot_wasm_smoke.wasm

@@ -1,4 +1,4 @@
-// Native macOS CoreGraphics + CoreText + ImageIO Retina PNG renderer for `plot.gsa`.
+// Native macOS CoreGraphics + CoreText + ImageIO Retina PNG renderer for `plot.sdr`.
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
@@ -14,7 +14,7 @@ typedef struct {
     int32_t width;
     int32_t height;
     double scale;
-} gs_png_ctx_t;
+} sdr_png_ctx_t;
 
 static void set_rgba_fill(CGContextRef cg, int32_t r, int32_t g, int32_t b, double a) {
     CGContextSetRGBFillColor(cg, r / 255.0, g / 255.0, b / 255.0, a);
@@ -37,7 +37,7 @@ static void apply_line_style(CGContextRef cg, int32_t lineStyle) {
     }
 }
 
-int64_t gs_plot_png_begin(int32_t w, int32_t h, double scale) {
+int64_t sdr_plot_png_begin(int32_t w, int32_t h, double scale) {
     if (w <= 0 || h <= 0) return 0;
     if (scale <= 0.0) scale = 2.0;
     size_t pw = (size_t)llround((double)w * scale);
@@ -57,7 +57,7 @@ int64_t gs_plot_png_begin(int32_t w, int32_t h, double scale) {
     CGContextTranslateCTM(cg, 0.0, (CGFloat)ph);
     CGContextScaleCTM(cg, (CGFloat)scale, -(CGFloat)scale);
 
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)calloc(1, sizeof(gs_png_ctx_t));
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)calloc(1, sizeof(sdr_png_ctx_t));
     ctx->cg = cg;
     ctx->cs = cs;
     ctx->path = NULL;
@@ -67,12 +67,12 @@ int64_t gs_plot_png_begin(int32_t w, int32_t h, double scale) {
     return (int64_t)(uintptr_t)ctx;
 }
 
-void gs_plot_png_rect(
+void sdr_plot_png_rect(
     int64_t h, double x, double y, double w, double hgt, double rx,
     int32_t fr, int32_t fg, int32_t fb, double fa,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw
 ) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || w <= 0.0 || hgt <= 0.0) return;
     double r = rx;
     if (r > w * 0.5) r = w * 0.5;
@@ -95,12 +95,12 @@ void gs_plot_png_rect(
     CGPathRelease(p);
 }
 
-void gs_plot_png_circle(
+void sdr_plot_png_circle(
     int64_t h, double cx, double cy, double r,
     int32_t fr, int32_t fg, int32_t fb, double fa,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw
 ) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || r <= 0.0) return;
     CGRect rect = CGRectMake(cx - r, cy - r, r * 2.0, r * 2.0);
     if (fa > 0.001) {
@@ -114,11 +114,11 @@ void gs_plot_png_circle(
     }
 }
 
-void gs_plot_png_line(
+void sdr_plot_png_line(
     int64_t h, double x1, double y1, double x2, double y2,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw, int32_t lineStyle
 ) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || sa <= 0.001 || sw <= 0.0) return;
     CGContextSaveGState(ctx->cg);
     set_rgba_stroke(ctx->cg, sr, sg, sb, sa);
@@ -131,29 +131,29 @@ void gs_plot_png_line(
     CGContextRestoreGState(ctx->cg);
 }
 
-void gs_plot_png_path_begin(int64_t h) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_path_begin(int64_t h) {
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     if (ctx->path) CGPathRelease(ctx->path);
     ctx->path = CGPathCreateMutable();
 }
 
-void gs_plot_png_path_move(int64_t h, double x, double y) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_path_move(int64_t h, double x, double y) {
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || !ctx->path) return;
     CGPathMoveToPoint(ctx->path, NULL, x, y);
 }
 
-void gs_plot_png_path_line(int64_t h, double x, double y) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_path_line(int64_t h, double x, double y) {
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || !ctx->path) return;
     CGPathAddLineToPoint(ctx->path, NULL, x, y);
 }
 
-void gs_plot_png_path_stroke(
+void sdr_plot_png_path_stroke(
     int64_t h, int32_t sr, int32_t sg, int32_t sb, double sa, double sw, int32_t lineStyle
 ) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || !ctx->path || sa <= 0.001 || sw <= 0.0) return;
     CGContextSaveGState(ctx->cg);
     set_rgba_stroke(ctx->cg, sr, sg, sb, sa);
@@ -166,12 +166,12 @@ void gs_plot_png_path_stroke(
     CGContextRestoreGState(ctx->cg);
 }
 
-void gs_plot_png_path_fill_stroke(
+void sdr_plot_png_path_fill_stroke(
     int64_t h,
     int32_t fr, int32_t fg, int32_t fb, double fa,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw
 ) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || !ctx->path) return;
     CGPathCloseSubpath(ctx->path);
     if (fa > 0.001) {
@@ -187,13 +187,13 @@ void gs_plot_png_path_fill_stroke(
     }
 }
 
-void gs_plot_png_text(
+void sdr_plot_png_text(
     int64_t h, double x, double y, const char *text,
     double size, int32_t bold,
     int32_t r, int32_t g, int32_t b, double a,
     int32_t anchor, double rotateDeg
 ) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || !text || text[0] == '\0' || a <= 0.001) return;
     @autoreleasepool {
         NSString *nsStr = [NSString stringWithUTF8String:text];
@@ -235,21 +235,21 @@ void gs_plot_png_text(
     }
 }
 
-void gs_plot_png_clip_push(int64_t h, double x, double y, double w, double hgt) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_clip_push(int64_t h, double x, double y, double w, double hgt) {
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     CGContextSaveGState(ctx->cg);
     CGContextClipToRect(ctx->cg, CGRectMake(x, y, w, hgt));
 }
 
-void gs_plot_png_clip_pop(int64_t h) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_clip_pop(int64_t h) {
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     CGContextRestoreGState(ctx->cg);
 }
 
-int32_t gs_plot_png_save(int64_t h, const char *path) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+int32_t sdr_plot_png_save(int64_t h, const char *path) {
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx || !path) return -1;
     @autoreleasepool {
         CGImageRef img = CGBitmapContextCreateImage(ctx->cg);
@@ -270,8 +270,8 @@ int32_t gs_plot_png_save(int64_t h, const char *path) {
     }
 }
 
-void gs_plot_png_free(int64_t h) {
-    gs_png_ctx_t *ctx = (gs_png_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_free(int64_t h) {
+    sdr_png_ctx_t *ctx = (sdr_png_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     if (ctx->path) CGPathRelease(ctx->path);
     if (ctx->cg) CGContextRelease(ctx->cg);

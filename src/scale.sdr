@@ -4,7 +4,7 @@
 use std.math.{log, pow, floor, ceil, abs, sqrt}
 use std.str.{intToStr, floatToStr}
 use std.vec.{Vec, vecNew, vecPush, vecLen, vecGetOr, vecToList}
-use std.map.{strMapNew, strMapContains, strMapInsert}
+use std.map.{mapNew, mapContains, mapInsert}
 use plot.table.{
     isFinite, isNan, nanVal,
     epochFromYmd, ymdHmsFromEpoch,
@@ -430,7 +430,7 @@ pub verified def estimateTextWidth(s: String, fontSize: Float, bold: Bool): Floa
 pub verified def distinctStrings(arr: MutArray String, n: Int): Vec String = {
     let len = arrayLen(arr);
     let lim = if (n <= 0) 0 else if (n > len) len else n;
-    let seen = strMapNew();
+    let seen = mapNew();
     let out = vecNew();
     let i = cellNew(0);
     while (cellGet(i) < lim)
@@ -439,8 +439,8 @@ pub verified def distinctStrings(arr: MutArray String, n: Int): Vec String = {
     {
         let k = cellGet(i);
         let s = arrayGet(arr, k);
-        if (!strMapContains(seen, s)) {
-            strMapInsert(seen, s, vecLen(out));
+        if (!mapContains(seen, s)) {
+            mapInsert(seen, s, vecLen(out));
             vecPush(out, s)
         } else ();
         cellSet(i, k + 1)
@@ -453,7 +453,7 @@ pub verified def distinctStrings(arr: MutArray String, n: Int): Vec String = {
 /// as a `verified def` memory-safety guard instead of trapping out of bounds.
 pub verified def distinctStringsIndexed(arr: MutArray String, rows: Vec Int): Vec String = {
     let len = arrayLen(arr);
-    let seen = strMapNew();
+    let seen = mapNew();
     let out = vecNew();
     let n = vecLen(rows);
     let i = cellNew(0);
@@ -462,8 +462,8 @@ pub verified def distinctStringsIndexed(arr: MutArray String, rows: Vec Int): Ve
         let r = vecGetOr(rows, k, 0);
         if (r >= 0 && r < len) {
             let s = arrayGet(arr, r);
-            if (!strMapContains(seen, s)) {
-                strMapInsert(seen, s, vecLen(out));
+            if (!mapContains(seen, s)) {
+                mapInsert(seen, s, vecLen(out));
                 vecPush(out, s)
             } else ()
         } else ();

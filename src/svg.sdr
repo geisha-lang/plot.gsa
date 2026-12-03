@@ -1,4 +1,4 @@
-// Pure-Geisha SVG Backend (`plot.svg`).
+// Pure-Sidra SVG Backend (`plot.svg`).
 // Zero external dependencies; iterative point serialization (no stack overflow on large datasets).
 // Works identically on native, wasm32, and iOS.
 
