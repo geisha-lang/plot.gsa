@@ -6,7 +6,7 @@
 
 use std.option.{Option, Some, None}
 use std.vec.{Vec, vecNew, vecPush, vecLen, vecGetOr}
-use std.map.{strMapNew, strMapGet, strMapInsert}
+use std.map.{mapNew, mapGet, mapInsert}
 use std.math.{abs, sin, cos, pi, sqrt, floor, ceil}
 use plot.table.{
     PlotTable, isFinite, isNan, nanVal,
@@ -104,7 +104,7 @@ verified def sortRowsByX(rows: Vec Int, xNum: Option (MutArray Float)): Vec Int 
     },
 }
 
-// Partition rows into per-group Vec<Int> in O(N) using a StrMap!
+// Partition rows into per-group Vec<Int> in O(N) using a Map String!
 verified def partitionRowsByGroup(
     rows: Vec Int, gStr: Option (MutArray String)
 ): (Vec String, Vec (Vec Int)) = match gStr {
@@ -116,7 +116,7 @@ verified def partitionRowsByGroup(
         (names, buckets)
     },
     Some(ga) -> {
-        let idxMap = strMapNew();
+        let idxMap = mapNew();
         let names = vecNew();
         let buckets = vecNew();
         let n = vecLen(rows);
@@ -125,14 +125,14 @@ verified def partitionRowsByGroup(
             let k = cellGet(i);
             let r = vecGetOr(rows, k, 0);
             let g = safeArrStr(ga, r, "");
-            match strMapGet(idxMap, g) {
+            match mapGet(idxMap, g) {
                 Some(bi) -> {
                     let b = vecGetOr(buckets, bi, vecNew());
                     vecPush(b, r)
                 },
                 None -> {
                     let bi = vecLen(names);
-                    strMapInsert(idxMap, g, bi);
+                    mapInsert(idxMap, g, bi);
                     vecPush(names, g);
                     let b = vecNew();
                     vecPush(b, r);
@@ -413,7 +413,7 @@ pub verified def renderLayer(
 
             if (isStacked && ng > 1) {
                 // Precompute per-x total for PosFill
-                let totalMap = strMapNew();
+                let totalMap = mapNew();
                 if (isFill100) {
                     let ti = cellNew(0);
                     while (cellGet(ti) < n) {
@@ -421,14 +421,14 @@ pub verified def renderLayer(
                         let xk = optArrStr(xStr, r, "");
                         let yv = optArrFloat(yNum, r, 0.0);
                         if (isFinite(yv)) {
-                            let prev = match strMapGet(totalMap, xk) { Some(p) -> p, None -> 0.0 };
-                            strMapInsert(totalMap, xk, prev + abs(yv))
+                            let prev = match mapGet(totalMap, xk) { Some(p) -> p, None -> 0.0 };
+                            mapInsert(totalMap, xk, prev + abs(yv))
                         } else ();
                         cellSet(ti, cellGet(ti) + 1)
                     }
                 } else ();
 
-                let basePos = strMapNew();
+                let basePos = mapNew();
                 let gi = cellNew(0);
                 while (cellGet(gi) < ng) {
                     let gRows = sortRowsByX(vecGetOr(buckets, cellGet(gi), vecNew()), xNum);
@@ -445,13 +445,13 @@ pub verified def renderLayer(
                         if (isFinite(ux) && isFinite(yRaw)) {
                             if (cellGet(firstRow) < 0) cellSet(firstRow, r) else ();
                             let denom = if (isFill100) {
-                                let t = match strMapGet(totalMap, xk) { Some(v) -> v, None -> 1.0 };
+                                let t = match mapGet(totalMap, xk) { Some(v) -> v, None -> 1.0 };
                                 if (t > 1.0e-12) t else 1.0
                             } else 1.0;
                             let yv = yRaw / denom;
-                            let y0 = match strMapGet(basePos, xk) { Some(p) -> p, None -> 0.0 };
+                            let y0 = match mapGet(basePos, xk) { Some(p) -> p, None -> 0.0 };
                             let y1 = y0 + yv;
-                            strMapInsert(basePos, xk, y1);
+                            mapInsert(basePos, xk, y1);
                             let uLo = mapToUnit(yScale, y0, "");
                             let uHi = mapToUnit(yScale, y1, "");
                             if (isFinite(uLo) && isFinite(uHi)) {
@@ -594,8 +594,8 @@ pub verified def renderLayer(
             let grpStr = match fStr { Some(_) -> fStr, None -> cStr };
             match layer.style.position {
                 PosStack -> {
-                    let posBase = strMapNew();
-                    let negBase = strMapNew();
+                    let posBase = mapNew();
+                    let negBase = mapNew();
                     let i = cellNew(0);
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
@@ -604,12 +604,12 @@ pub verified def renderLayer(
                         if (isFinite(ux) && isFinite(yv)) {
                             let xk = optArrStr(xStr, r, "");
                             let (y0, y1) = if (yv >= 0.0) {
-                                let p = match strMapGet(posBase, xk) { Some(v) -> v, None -> 0.0 };
-                                strMapInsert(posBase, xk, p + yv);
+                                let p = match mapGet(posBase, xk) { Some(v) -> v, None -> 0.0 };
+                                mapInsert(posBase, xk, p + yv);
                                 (p, p + yv)
                             } else {
-                                let p = match strMapGet(negBase, xk) { Some(v) -> v, None -> 0.0 };
-                                strMapInsert(negBase, xk, p + yv);
+                                let p = match mapGet(negBase, xk) { Some(v) -> v, None -> 0.0 };
+                                mapInsert(negBase, xk, p + yv);
                                 (p, p + yv)
                             };
                             let u0 = mapToUnit(yScale, y0, "");
@@ -625,19 +625,19 @@ pub verified def renderLayer(
                     }
                 },
                 PosFill -> {
-                    let totals = strMapNew();
+                    let totals = mapNew();
                     let ti = cellNew(0);
                     while (cellGet(ti) < n) {
                         let r = vecGetOr(rows, cellGet(ti), 0);
                         let xk = optArrStr(xStr, r, "");
                         let yv = optArrFloat(yNum, r, 0.0);
                         if (isFinite(yv)) {
-                            let p = match strMapGet(totals, xk) { Some(v) -> v, None -> 0.0 };
-                            strMapInsert(totals, xk, p + abs(yv))
+                            let p = match mapGet(totals, xk) { Some(v) -> v, None -> 0.0 };
+                            mapInsert(totals, xk, p + abs(yv))
                         } else ();
                         cellSet(ti, cellGet(ti) + 1)
                     };
-                    let baseMap = strMapNew();
+                    let baseMap = mapNew();
                     let i = cellNew(0);
                     while (cellGet(i) < n) {
                         let r = vecGetOr(rows, cellGet(i), 0);
@@ -645,11 +645,11 @@ pub verified def renderLayer(
                         let yv = optArrFloat(yNum, r, nanVal());
                         if (isFinite(ux) && isFinite(yv)) {
                             let xk = optArrStr(xStr, r, "");
-                            let tot = match strMapGet(totals, xk) { Some(v) -> if (v > 1.0e-12) v else 1.0, None -> 1.0 };
+                            let tot = match mapGet(totals, xk) { Some(v) -> if (v > 1.0e-12) v else 1.0, None -> 1.0 };
                             let frac = abs(yv) / tot;
-                            let y0 = match strMapGet(baseMap, xk) { Some(v) -> v, None -> 0.0 };
+                            let y0 = match mapGet(baseMap, xk) { Some(v) -> v, None -> 0.0 };
                             let y1 = y0 + frac;
-                            strMapInsert(baseMap, xk, y1);
+                            mapInsert(baseMap, xk, y1);
                             let u0 = mapToUnit(yScale, y0, "");
                             let u1 = mapToUnit(yScale, y1, "");
                             if (isFinite(u0) && isFinite(u1)) {
@@ -713,16 +713,16 @@ pub verified def renderLayer(
                 _ -> { let v = vecNew(); vecPush(v, "__all__"); v },
             };
             let nf = vecLen(fCats);
-            let counts = strMapNew();
-            let xTotals = strMapNew();
+            let counts = mapNew();
+            let xTotals = mapNew();
             let i = cellNew(0);
             while (cellGet(i) < n) {
                 let r = vecGetOr(rows, cellGet(i), 0);
                 let xk = optArrStr(xStr, r, "__all__");
                 let fk = optArrStr(grpStr, r, "__all__");
                 let key = xk + "\t" + fk;
-                strMapInsert(counts, key, (match strMapGet(counts, key) { Some(v) -> v, None -> 0.0 }) + 1.0);
-                strMapInsert(xTotals, xk, (match strMapGet(xTotals, xk) { Some(v) -> v, None -> 0.0 }) + 1.0);
+                mapInsert(counts, key, (match mapGet(counts, key) { Some(v) -> v, None -> 0.0 }) + 1.0);
+                mapInsert(xTotals, xk, (match mapGet(xTotals, xk) { Some(v) -> v, None -> 0.0 }) + 1.0);
                 cellSet(i, cellGet(i) + 1)
             };
             let nc = vecLen(xCats);
@@ -734,12 +734,12 @@ pub verified def renderLayer(
             while (cellGet(ci) < nc) {
                 let xc = vecGetOr(xCats, cellGet(ci), "");
                 let ux = mapToUnit(xScale, nanVal(), xc);
-                let tot = match strMapGet(xTotals, xc) { Some(v) -> if (v > 0.0) v else 1.0, None -> 1.0 };
+                let tot = match mapGet(xTotals, xc) { Some(v) -> if (v > 0.0) v else 1.0, None -> 1.0 };
                 let acc = cellNew(0.0);
                 let fi = cellNew(0);
                 while (cellGet(fi) < nf) {
                     let fc = vecGetOr(fCats, cellGet(fi), "");
-                    let cVal = match strMapGet(counts, xc + "\t" + fc) { Some(v) -> v, None -> 0.0 };
+                    let cVal = match mapGet(counts, xc + "\t" + fc) { Some(v) -> v, None -> 0.0 };
                     if (cVal > 0.0) {
                         let col = match layer.style.fill {
                             Some(c) -> withAlpha(c, layer.style.alpha),

@@ -1,4 +1,4 @@
-// Pure-Geisha Statistical Transformations (`plot.stat`).
+// Pure-Sidra Statistical Transformations (`plot.stat`).
 // Zero external deps; all finite-checked (`isFinite`) and iterative O(n log n) sorting.
 // Covers: Heapsort, Quantiles, Histogram (count/density), Boxplot, OLS + 95% SE band,
 // LOESS local linear regression + SE, Rolling average, Gaussian KDE, ECDF, Normal Q-Q.

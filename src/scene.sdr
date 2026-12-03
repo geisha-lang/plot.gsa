@@ -1,5 +1,5 @@
 // Platform-agnostic 2D Scene Graph IR (`plot.scene`).
-// Shared identically by the pure-Geisha SVG backend, macOS CoreGraphics PNG backend,
+// Shared identically by the pure-Sidra SVG backend, macOS CoreGraphics PNG backend,
 // and pure-C Linux software PNG rasterizer. Uses `Vec Point2` for O(1) iterative drawing.
 
 use std.vec.{Vec, vecNew, vecPush}

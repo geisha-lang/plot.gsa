@@ -1,6 +1,6 @@
 build/
 examples/out/
-geisha.local.toml
+sidra.local.toml
 .DS_Store
 *.o
 *.wasm

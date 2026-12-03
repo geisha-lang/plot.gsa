@@ -1,5 +1,5 @@
 // Zero-dependency Pure-C99 Anti-Aliased Software Rasterizer & PNG Writer for Linux/non-macOS.
-// Implements the exact same `gs_plot_png_*` ABI as `native/plot_png_macos.m`:
+// Implements the exact same `sdr_plot_png_*` ABI as `native/plot_png_macos.m`:
 //   - Rounded & sharp rectangles, AA circles, styled thick lines/polylines, supersampled polygons
 //   - Clip stack, embedded 5x7 scalable rotated ASCII bitmap font
 //   - Standards-compliant PNG encoder (IHDR + uncompressed zlib IDAT + Adler32 + CRC32 + IEND)
@@ -17,23 +17,23 @@
 typedef struct {
     double x;
     double y;
-} gs_pt_t;
+} sdr_pt_t;
 
 typedef struct {
     int32_t x0, y0, x1, y1;
-} gs_clip_t;
+} sdr_clip_t;
 
 typedef struct {
     uint8_t *rgba;
     int32_t pw;
     int32_t ph;
     double scale;
-    gs_clip_t clips[32];
+    sdr_clip_t clips[32];
     int32_t clip_top;
-    gs_pt_t *pts;
+    sdr_pt_t *pts;
     size_t pts_len;
     size_t pts_cap;
-} gs_sw_ctx_t;
+} sdr_sw_ctx_t;
 
 static inline double clamp01(double v) {
     return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
@@ -43,9 +43,9 @@ static inline int32_t clamp_i(int32_t v, int32_t lo, int32_t hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static inline void blend_px(gs_sw_ctx_t *ctx, int32_t px, int32_t py,
+static inline void blend_px(sdr_sw_ctx_t *ctx, int32_t px, int32_t py,
                             int32_t r, int32_t g, int32_t b, double a) {
-    gs_clip_t cl = ctx->clips[ctx->clip_top];
+    sdr_clip_t cl = ctx->clips[ctx->clip_top];
     if (px < cl.x0 || px >= cl.x1 || py < cl.y0 || py >= cl.y1) return;
     if (a <= 0.001) return;
     if (a > 1.0) a = 1.0;
@@ -63,7 +63,7 @@ static inline void blend_px(gs_sw_ctx_t *ctx, int32_t px, int32_t py,
     ctx->rgba[idx + 3] = (uint8_t)clamp_i((int32_t)(out_a * 255.0 + 0.5), 0, 255);
 }
 
-int64_t gs_plot_png_begin(int32_t w, int32_t h, double scale) {
+int64_t sdr_plot_png_begin(int32_t w, int32_t h, double scale) {
     if (w <= 0 || h <= 0) return 0;
     if (scale <= 0.0) scale = 2.0;
     int32_t pw = (int32_t)llround((double)w * scale);
@@ -71,7 +71,7 @@ int64_t gs_plot_png_begin(int32_t w, int32_t h, double scale) {
     if (pw <= 0 || ph <= 0 || pw > 16384 || ph > 16384) return 0;
     uint8_t *buf = (uint8_t *)calloc((size_t)pw * (size_t)ph * 4, 1);
     if (!buf) return 0;
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)calloc(1, sizeof(gs_sw_ctx_t));
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)calloc(1, sizeof(sdr_sw_ctx_t));
     if (!ctx) { free(buf); return 0; }
     ctx->rgba = buf;
     ctx->pw = pw;
@@ -96,12 +96,12 @@ static double sdf_rounded_rect(double px, double py, double cx, double cy, doubl
     return outside + inside - r;
 }
 
-void gs_plot_png_rect(
+void sdr_plot_png_rect(
     int64_t h, double x, double y, double w, double hgt, double rx,
     int32_t fr, int32_t fg, int32_t fb, double fa,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw
 ) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || w <= 0.0 || hgt <= 0.0) return;
     double sc = ctx->scale;
     double sx = x * sc, sy = y * sc, swd = w * sc, sht = hgt * sc;
@@ -111,7 +111,7 @@ void gs_plot_png_rect(
     double stroke_px = sw * sc;
     double pad = stroke_px * 0.5 + 2.0;
 
-    gs_clip_t cl = ctx->clips[ctx->clip_top];
+    sdr_clip_t cl = ctx->clips[ctx->clip_top];
     int32_t minX = clamp_i((int32_t)floor(sx - pad), cl.x0, cl.x1);
     int32_t maxX = clamp_i((int32_t)ceil(sx + swd + pad), cl.x0, cl.x1);
     int32_t minY = clamp_i((int32_t)floor(sy - pad), cl.y0, cl.y1);
@@ -157,17 +157,17 @@ void gs_plot_png_rect(
     }
 }
 
-void gs_plot_png_circle(
+void sdr_plot_png_circle(
     int64_t h, double cx, double cy, double r,
     int32_t fr, int32_t fg, int32_t fb, double fa,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw
 ) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || r <= 0.0) return;
     double sc = ctx->scale;
     double scx = cx * sc, scy = cy * sc, sr_px = r * sc, sw_px = sw * sc;
     double pad = sr_px + sw_px * 0.5 + 2.0;
-    gs_clip_t cl = ctx->clips[ctx->clip_top];
+    sdr_clip_t cl = ctx->clips[ctx->clip_top];
     int32_t minX = clamp_i((int32_t)floor(scx - pad), cl.x0, cl.x1);
     int32_t maxX = clamp_i((int32_t)ceil(scx + pad), cl.x0, cl.x1);
     int32_t minY = clamp_i((int32_t)floor(scy - pad), cl.y0, cl.y1);
@@ -210,7 +210,7 @@ static int dash_visible(double dist, int32_t lineStyle) {
 }
 
 static void draw_segment_aa(
-    gs_sw_ctx_t *ctx, double x1, double y1, double x2, double y2,
+    sdr_sw_ctx_t *ctx, double x1, double y1, double x2, double y2,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw,
     int32_t lineStyle, double distOffset
 ) {
@@ -224,7 +224,7 @@ static void draw_segment_aa(
     double len = sqrt(len2);
     double pad = half_w + 2.0;
 
-    gs_clip_t cl = ctx->clips[ctx->clip_top];
+    sdr_clip_t cl = ctx->clips[ctx->clip_top];
     int32_t minX = clamp_i((int32_t)floor((ax < bx ? ax : bx) - pad), cl.x0, cl.x1);
     int32_t maxX = clamp_i((int32_t)ceil((ax > bx ? ax : bx) + pad), cl.x0, cl.x1);
     int32_t minY = clamp_i((int32_t)floor((ay < by ? ay : by) - pad), cl.y0, cl.y1);
@@ -247,25 +247,25 @@ static void draw_segment_aa(
     }
 }
 
-void gs_plot_png_line(
+void sdr_plot_png_line(
     int64_t h, double x1, double y1, double x2, double y2,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw, int32_t lineStyle
 ) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     draw_segment_aa(ctx, x1, y1, x2, y2, sr, sg, sb, sa, sw, lineStyle, 0.0);
 }
 
-void gs_plot_png_path_begin(int64_t h) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_path_begin(int64_t h) {
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     ctx->pts_len = 0;
 }
 
-static void push_pt(gs_sw_ctx_t *ctx, double x, double y) {
+static void push_pt(sdr_sw_ctx_t *ctx, double x, double y) {
     if (ctx->pts_len >= ctx->pts_cap) {
         size_t ncap = ctx->pts_cap == 0 ? 64 : ctx->pts_cap * 2;
-        gs_pt_t *np = (gs_pt_t *)realloc(ctx->pts, ncap * sizeof(gs_pt_t));
+        sdr_pt_t *np = (sdr_pt_t *)realloc(ctx->pts, ncap * sizeof(sdr_pt_t));
         if (!np) return;
         ctx->pts = np;
         ctx->pts_cap = ncap;
@@ -275,22 +275,22 @@ static void push_pt(gs_sw_ctx_t *ctx, double x, double y) {
     ctx->pts_len++;
 }
 
-void gs_plot_png_path_move(int64_t h, double x, double y) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_path_move(int64_t h, double x, double y) {
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     push_pt(ctx, x, y);
 }
 
-void gs_plot_png_path_line(int64_t h, double x, double y) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_path_line(int64_t h, double x, double y) {
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     push_pt(ctx, x, y);
 }
 
-void gs_plot_png_path_stroke(
+void sdr_plot_png_path_stroke(
     int64_t h, int32_t sr, int32_t sg, int32_t sb, double sa, double sw, int32_t lineStyle
 ) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || ctx->pts_len < 2) return;
     double acc = 0.0;
     for (size_t i = 0; i + 1 < ctx->pts_len; i++) {
@@ -307,12 +307,12 @@ static int cmp_double(const void *a, const void *b) {
     return (da < db) ? -1 : (da > db ? 1 : 0);
 }
 
-void gs_plot_png_path_fill_stroke(
+void sdr_plot_png_path_fill_stroke(
     int64_t h,
     int32_t fr, int32_t fg, int32_t fb, double fa,
     int32_t sr, int32_t sg, int32_t sb, double sa, double sw
 ) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || ctx->pts_len < 3) return;
     double sc = ctx->scale;
     size_t n = ctx->pts_len;
@@ -324,7 +324,7 @@ void gs_plot_png_path_fill_stroke(
             if (yy < minY_f) minY_f = yy;
             if (yy > maxY_f) maxY_f = yy;
         }
-        gs_clip_t cl = ctx->clips[ctx->clip_top];
+        sdr_clip_t cl = ctx->clips[ctx->clip_top];
         int32_t minY = clamp_i((int32_t)floor(minY_f), cl.y0, cl.y1);
         int32_t maxY = clamp_i((int32_t)ceil(maxY_f), cl.y0, cl.y1);
         double *xs = (double *)malloc(n * sizeof(double));
@@ -500,13 +500,13 @@ static double sample_glyph(int ch, double gx, double gy, int bold) {
     return clamp01(acc * 1.25);
 }
 
-void gs_plot_png_text(
+void sdr_plot_png_text(
     int64_t h, double x, double y, const char *text,
     double size, int32_t bold,
     int32_t r, int32_t g, int32_t b, double a,
     int32_t anchor, double rotateDeg
 ) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || !text || text[0] == '\0' || a <= 0.001 || size <= 1.0) return;
     size_t len = strlen(text);
     double sc = ctx->scale;
@@ -536,7 +536,7 @@ void gs_plot_png_text(
         if (rx > bx1) bx1 = rx;
         if (ry > by1) by1 = ry;
     }
-    gs_clip_t cl = ctx->clips[ctx->clip_top];
+    sdr_clip_t cl = ctx->clips[ctx->clip_top];
     int32_t minX = clamp_i((int32_t)floor(bx0 - 1.0), cl.x0, cl.x1);
     int32_t maxX = clamp_i((int32_t)ceil(bx1 + 1.0), cl.x0, cl.x1);
     int32_t minY = clamp_i((int32_t)floor(by0 - 1.0), cl.y0, cl.y1);
@@ -562,12 +562,12 @@ void gs_plot_png_text(
     }
 }
 
-void gs_plot_png_clip_push(int64_t h, double x, double y, double w, double hgt) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_clip_push(int64_t h, double x, double y, double w, double hgt) {
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || ctx->clip_top >= 31) return;
-    gs_clip_t prev = ctx->clips[ctx->clip_top];
+    sdr_clip_t prev = ctx->clips[ctx->clip_top];
     double sc = ctx->scale;
-    gs_clip_t next;
+    sdr_clip_t next;
     next.x0 = clamp_i((int32_t)floor(x * sc), prev.x0, prev.x1);
     next.y0 = clamp_i((int32_t)floor(y * sc), prev.y0, prev.y1);
     next.x1 = clamp_i((int32_t)ceil((x + w) * sc), prev.x0, prev.x1);
@@ -576,8 +576,8 @@ void gs_plot_png_clip_push(int64_t h, double x, double y, double w, double hgt) 
     ctx->clips[ctx->clip_top] = next;
 }
 
-void gs_plot_png_clip_pop(int64_t h) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_clip_pop(int64_t h) {
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || ctx->clip_top <= 0) return;
     ctx->clip_top--;
 }
@@ -610,8 +610,8 @@ static int write_chunk(FILE *f, const char type[4], const uint8_t *payload, size
     return ferror(f) ? -1 : 0;
 }
 
-int32_t gs_plot_png_save(int64_t h, const char *path) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+int32_t sdr_plot_png_save(int64_t h, const char *path) {
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx || !path) return -1;
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
@@ -684,8 +684,8 @@ int32_t gs_plot_png_save(int64_t h, const char *path) {
     return rc == 0 ? 0 : -1;
 }
 
-void gs_plot_png_free(int64_t h) {
-    gs_sw_ctx_t *ctx = (gs_sw_ctx_t *)(uintptr_t)h;
+void sdr_plot_png_free(int64_t h) {
+    sdr_sw_ctx_t *ctx = (sdr_sw_ctx_t *)(uintptr_t)h;
     if (!ctx) return;
     free(ctx->pts);
     free(ctx->rgba);

@@ -6,7 +6,7 @@
 use std.option.{Option, Some, None}
 use std.list.{listLen}
 use std.vec.{Vec, vecNew, vecPush, vecLen, vecGetOr, vecToList}
-use std.map.{strMapNew, strMapGet, strMapInsert, strMapContains}
+use std.map.{mapNew, mapGet, mapInsert, mapContains}
 use std.math.{abs, floor, ceil}
 use plot.table.{
     PlotTable, isFinite, isNan, nanVal,
@@ -835,8 +835,8 @@ pub verified def computeXScale(spec: PlotSpec, flt: FacetFilter): AxisScale = {
 verified def scanStackedColMax(
     rows: Vec Int, xStrOpt: Option (MutArray String), yArr: Option (MutArray Float), isCount: Bool
 ): (Float, Float) = {
-    let posMap = strMapNew();
-    let negMap = strMapNew();
+    let posMap = mapNew();
+    let negMap = mapNew();
     let maxV = cellNew(0.0);
     let minV = cellNew(0.0);
     let n = vecLen(rows);
@@ -848,14 +848,14 @@ verified def scanStackedColMax(
         let v = if (isCount) 1.0 else optArrFloat(yArr, r, nanVal());
         if (isFinite(v)) {
             if (v >= 0.0) {
-                let prev = match strMapGet(posMap, key) { Some(p) -> p, None -> 0.0 };
+                let prev = match mapGet(posMap, key) { Some(p) -> p, None -> 0.0 };
                 let nxt = prev + v;
-                strMapInsert(posMap, key, nxt);
+                mapInsert(posMap, key, nxt);
                 if (nxt > cellGet(maxV)) cellSet(maxV, nxt) else ()
             } else {
-                let prev = match strMapGet(negMap, key) { Some(p) -> p, None -> 0.0 };
+                let prev = match mapGet(negMap, key) { Some(p) -> p, None -> 0.0 };
                 let nxt = prev + v;
-                strMapInsert(negMap, key, nxt);
+                mapInsert(negMap, key, nxt);
                 if (nxt < cellGet(minV)) cellSet(minV, nxt) else ()
             }
         } else ();
@@ -929,7 +929,7 @@ verified def scanLayerYBoundsTarget(
                             // Count per (x, fill) pair
                             let fCol = match effAes.fill { Some(c) -> Some(c), None -> effAes.color };
                             let fStr = match fCol { Some(c) -> colToStrings(tbl, c), None -> None };
-                            let cmap = strMapNew();
+                            let cmap = mapNew();
                             let best = cellNew(0.0);
                             let n = vecLen(rows);
                             let i = cellNew(0);
@@ -939,8 +939,8 @@ verified def scanLayerYBoundsTarget(
                                 let xk = optArrStr(xStrOpt, r, "__all__");
                                 let fk = optArrStr(fStr, r, "__all__");
                                 let key = xk + "\t" + fk;
-                                let nxt = (match strMapGet(cmap, key) { Some(p) -> p, None -> 0.0 }) + 1.0;
-                                strMapInsert(cmap, key, nxt);
+                                let nxt = (match mapGet(cmap, key) { Some(p) -> p, None -> 0.0 }) + 1.0;
+                                mapInsert(cmap, key, nxt);
                                 if (nxt > cellGet(best)) cellSet(best, nxt) else ();
                                 cellSet(i, k + 1)
                             };
